@@ -1,5 +1,6 @@
 use crate::error::{AppError, AppResult};
-use lofty::{Probe, TaggedFileExt};
+use lofty::prelude::*;
+use lofty::probe::Probe;
 use std::path::Path;
 
 #[derive(Debug, Clone)]
@@ -68,9 +69,8 @@ impl MetadataExtractor {
         }
 
         // Get duration from audio properties
-        if let Some(properties) = tagged_file.properties() {
-            metadata.duration = Some(properties.duration().as_secs() as u32);
-        }
+        let properties = tagged_file.properties();
+        metadata.duration = Some(properties.duration().as_secs() as u32);
 
         // If no metadata found, use filename as title
         if metadata.title.is_none() {
@@ -95,7 +95,8 @@ impl MetadataExtractor {
         };
 
         // Get the first picture
-        if let Some(picture) = tag.pictures().first() {
+        let pictures = tag.pictures();
+        if let Some(picture) = pictures.first() {
             Ok(Some(AlbumArt {
                 data: picture.data().to_vec(),
                 mime_type: picture.mime_type().map(|m| m.to_string()).unwrap_or_else(|| "image/jpeg".to_string()),

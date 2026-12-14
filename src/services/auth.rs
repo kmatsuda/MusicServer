@@ -1,7 +1,10 @@
 use crate::config::Settings;
 use crate::error::{AppError, AppResult};
-use crate::models::user::{AuthResponse, CreateUserRequest, LoginRequest, User, UserResponse};
-use argon2::{self, Config, ThreadMode, Variant, Version};
+use crate::models::user::{AuthResponse, CreateUserRequest, LoginRequest, User};
+use argon2::{
+    password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
+    Argon2,
+};
 use chrono::{Duration, Utc};
 use jsonwebtoken::{decode, encode, DecodingKey, EncodingKey, Header, Validation};
 use serde::{Deserialize, Serialize};
@@ -20,26 +23,22 @@ pub struct AuthService;
 
 impl AuthService {
     pub fn hash_password(password: &str) -> AppResult<String> {
-        let salt = b"randomsaltshouldbegeneratedproperly"; // In production, use a proper random salt
-        let config = Config {
-            variant: Variant::Argon2i,
-            version: Version::Version13,
-            mem_cost: 65536,
-            time_cost: 10,
-            lanes: 4,
-            thread_mode: ThreadMode::Parallel,
-            secret: &[],
-            ad: &[],
-            hash_length: 32,
-        };
-
-        argon2::hash_encoded(password.as_bytes(), salt, &config)
+        let salt = SaltString::generate(&mut OsRng);
+        let argon2 = Argon2::default();
+        
+        argon2
+            .hash_password(password.as_bytes(), &salt)
+            .map(|hash| hash.to_string())
             .map_err(|e| AppError::InternalError(format!("Password hashing failed: {}", e)))
     }
 
     pub fn verify_password(password: &str, hash: &str) -> AppResult<bool> {
-        argon2::verify_encoded(hash, password.as_bytes())
-            .map_err(|e| AppError::InternalError(format!("Password verification failed: {}", e)))
+        let parsed_hash = PasswordHash::new(hash)
+            .map_err(|e| AppError::InternalError(format!("Invalid password hash: {}", e)))?;
+        
+        Ok(Argon2::default()
+            .verify_password(password.as_bytes(), &parsed_hash)
+            .is_ok())
     }
 
     pub fn generate_token(user: &User, settings: &Settings) -> AppResult<String> {

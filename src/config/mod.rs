@@ -1,5 +1,4 @@
 use serde::Deserialize;
-use std::env;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Settings {
@@ -35,24 +34,19 @@ pub struct LibrarySettings {
 
 impl Settings {
     pub fn load() -> Result<Self, config::ConfigError> {
-        let mut cfg = config::Config::default();
-        
-        // Add config file (optional)
-        cfg.merge(config::File::with_name("config").required(false))
-            .unwrap_or_else(|_| cfg.clone());
-        
-        // Add environment variables with prefix
-        cfg.merge(config::Environment::with_prefix("MUSIC_SERVER").separator("__"))
-            .unwrap_or_else(|_| cfg.clone());
-
-        // Set defaults
-        cfg.set_default("server.host", "127.0.0.1")?;
-        cfg.set_default("server.port", 8080)?;
-        cfg.set_default("database.max_connections", 5)?;
-        cfg.set_default("jwt.expiration_hours", 24)?;
-        cfg.set_default("library.cover_art_folder", "./data/covers")?;
-
-        cfg.try_into()
+        config::Config::builder()
+            // Add config file (optional)
+            .add_source(config::File::with_name("config").required(false))
+            // Add environment variables with prefix
+            .add_source(config::Environment::with_prefix("MUSIC_SERVER").separator("__"))
+            // Set defaults
+            .set_default("server.host", "127.0.0.1")?
+            .set_default("server.port", 8080)?
+            .set_default("database.max_connections", 5)?
+            .set_default("jwt.expiration_hours", 24)?
+            .set_default("library.cover_art_folder", "./data/covers")?
+            .build()?
+            .try_deserialize()
     }
 
     pub fn database_url(&self) -> &str {

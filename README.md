@@ -24,20 +24,33 @@ Navidrome風のセルフホスト型ミュージックストリーミングサ�
 
 ## セットアップ
 
-詳細なセットアップ手順は [SETUP.md](SETUP.md) を参照してください。
+✅ **プロジェクトのビルドが完了しました！**
+
+詳細なセットアップ手順は以下を参照してください：
+- **[QUICK_START.md](QUICK_START.md)** - すぐに始めるためのガイド（推奨）
+- **[SETUP.md](SETUP.md)** - 詳細なセットアップ手順
 
 ### クイックスタート
 
-1. PostgreSQLのインストールとデータベース作成
-2. `.env`ファイルの設定
-3. ビルドと実行:
-
+1. PostgreSQLのセットアップ:
 ```bash
-cargo build --release
-cargo run --release
+createdb musicdb
+psql -d postgres -c "CREATE USER musicuser WITH PASSWORD 'musicpass';"
 ```
 
-サーバーは `http://127.0.0.1:8080` で起動します。
+2. サーバーの起動:
+```bash
+./target/release/music-server
+```
+
+3. ユーザー登録とテスト:
+```bash
+curl -X POST http://localhost:8080/api/auth/register \
+  -H "Content-Type: application/json" \
+  -d '{"username": "admin", "password": "admin123"}'
+```
+
+詳細は [QUICK_START.md](QUICK_START.md) を参照してください。
 
 ## API仕様
 

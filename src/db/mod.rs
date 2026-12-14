@@ -4,7 +4,7 @@ use std::time::Duration;
 pub async fn create_pool(database_url: &str, max_connections: u32) -> Result<PgPool, sqlx::Error> {
     PgPoolOptions::new()
         .max_connections(max_connections)
-        .connect_timeout(Duration::from_secs(30))
+        .acquire_timeout(Duration::from_secs(30))
         .connect(database_url)
         .await
 }
@@ -15,7 +15,7 @@ pub async fn run_migrations(pool: &PgPool) -> Result<(), sqlx::Error> {
     
     let migration_sql = include_str!("../../migrations/001_initial_schema.sql");
     
-    sqlx::query(migration_sql)
+    sqlx::raw_sql(migration_sql)
         .execute(pool)
         .await?;
     

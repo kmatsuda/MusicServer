@@ -1,6 +1,6 @@
 use crate::error::AppResult;
 use crate::services::{LibraryScanner, MetadataExtractor};
-use notify::{watcher, DebouncedEvent, RecursiveMode, Watcher};
+use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use sqlx::PgPool;
 use std::path::Path;
 use std::sync::mpsc::channel;
@@ -26,13 +26,20 @@ impl FileWatcherService {
 
         let (tx, rx) = channel();
 
-        // Create a watcher with 2 second debounce
-        let mut watcher = watcher(tx, Duration::from_secs(2))
-            .map_err(|e| crate::error::AppError::InternalError(format!("Watcher error: {}", e)))?;
+        // Create a watcher
+        let mut watcher = RecommendedWatcher::new(
+            move |res: Result<Event, notify::Error>| {
+                if let Ok(event) = res {
+                    let _ = tx.send(event);
+                }
+            },
+            Config::default().with_poll_interval(Duration::from_secs(2)),
+        )
+        .map_err(|e| crate::error::AppError::InternalError(format!("Watcher error: {}", e)))?;
 
         // Watch the music folder recursively
         watcher
-            .watch(&self.music_folder, RecursiveMode::Recursive)
+            .watch(Path::new(&self.music_folder), RecursiveMode::Recursive)
             .map_err(|e| {
                 crate::error::AppError::InternalError(format!("Failed to watch directory: {}", e))
             })?;
@@ -57,17 +64,17 @@ impl FileWatcherService {
         Ok(())
     }
 
-    async fn handle_event(&self, event: DebouncedEvent) -> AppResult<()> {
-        match event {
-            DebouncedEvent::Create(path) | DebouncedEvent::Write(path) => {
-                self.handle_file_added_or_modified(&path).await?;
+    async fn handle_event(&self, event: Event) -> AppResult<()> {
+        match event.kind {
+            EventKind::Create(_) | EventKind::Modify(_) => {
+                for path in event.paths {
+                    self.handle_file_added_or_modified(&path).await?;
+                }
             }
-            DebouncedEvent::Remove(path) => {
-                self.handle_file_removed(&path).await?;
-            }
-            DebouncedEvent::Rename(old_path, new_path) => {
-                self.handle_file_removed(&old_path).await?;
-                self.handle_file_added_or_modified(&new_path).await?;
+            EventKind::Remove(_) => {
+                for path in event.paths {
+                    self.handle_file_removed(&path).await?;
+                }
             }
             _ => {
                 // Ignore other events
@@ -98,10 +105,12 @@ impl FileWatcherService {
         let path_str = path.to_string_lossy().to_string();
         let _ = LibraryScanner::remove_track_by_path(&self.pool, &path_str).await;
 
-        // Re-scan the single file
-        match LibraryScanner::scan_directory(&self.pool, path.parent().unwrap(), &self.cover_art_folder).await {
-            Ok(_) => tracing::info!("Successfully processed: {}", path.display()),
-            Err(e) => tracing::warn!("Failed to process {}: {}", path.display(), e),
+        // Re-scan the parent directory
+        if let Some(parent) = path.parent() {
+            match LibraryScanner::scan_directory(&self.pool, parent, &self.cover_art_folder).await {
+                Ok(_) => tracing::info!("Successfully processed: {}", path.display()),
+                Err(e) => tracing::warn!("Failed to process {}: {}", path.display(), e),
+            }
         }
 
         Ok(())
