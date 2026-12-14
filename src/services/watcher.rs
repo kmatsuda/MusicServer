@@ -1,10 +1,10 @@
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::services::{LibraryScanner, MetadataExtractor};
 use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use sqlx::PgPool;
 use std::path::Path;
-use std::sync::mpsc::channel;
 use std::time::Duration;
+use tokio::sync::mpsc;
 
 pub struct FileWatcherService {
     pool: PgPool,
@@ -24,43 +24,36 @@ impl FileWatcherService {
     pub async fn start(self) -> AppResult<()> {
         tracing::info!("Starting file watcher service for: {}", self.music_folder);
 
-        let (tx, rx) = channel();
+        // notify calls the handler on its own thread; forward events to the async
+        // side through a tokio channel so the runtime thread is never blocked.
+        let (tx, mut rx) = mpsc::unbounded_channel::<Event>();
 
-        // Create a watcher
         let mut watcher = RecommendedWatcher::new(
-            move |res: Result<Event, notify::Error>| {
-                if let Ok(event) = res {
+            move |res: Result<Event, notify::Error>| match res {
+                Ok(event) => {
                     let _ = tx.send(event);
                 }
+                Err(e) => tracing::warn!("File watch error: {}", e),
             },
             Config::default().with_poll_interval(Duration::from_secs(2)),
         )
-        .map_err(|e| crate::error::AppError::InternalError(format!("Watcher error: {}", e)))?;
+        .map_err(|e| AppError::InternalError(format!("Watcher error: {}", e)))?;
 
-        // Watch the music folder recursively
         watcher
             .watch(Path::new(&self.music_folder), RecursiveMode::Recursive)
-            .map_err(|e| {
-                crate::error::AppError::InternalError(format!("Failed to watch directory: {}", e))
-            })?;
+            .map_err(|e| AppError::InternalError(format!("Failed to watch directory: {}", e)))?;
 
         tracing::info!("File watcher is now monitoring: {}", self.music_folder);
 
-        // Process events
-        loop {
-            match rx.recv() {
-                Ok(event) => {
-                    if let Err(e) = self.handle_event(event).await {
-                        tracing::error!("Error handling file event: {}", e);
-                    }
-                }
-                Err(e) => {
-                    tracing::error!("Watch error: {}", e);
-                    break;
-                }
+        // `watcher` must stay alive for as long as we receive events.
+        while let Some(event) = rx.recv().await {
+            if let Err(e) = self.handle_event(event).await {
+                tracing::error!("Error handling file event: {}", e);
             }
         }
 
+        tracing::warn!("File watcher channel closed; watcher stopped");
+        drop(watcher);
         Ok(())
     }
 
@@ -76,17 +69,18 @@ impl FileWatcherService {
                     self.handle_file_removed(&path).await?;
                 }
             }
-            _ => {
-                // Ignore other events
-            }
+            _ => {}
         }
 
         Ok(())
     }
 
     async fn handle_file_added_or_modified(&self, path: &Path) -> AppResult<()> {
-        // Check if it's a supported audio file
-        if !path.is_file() {
+        let is_file = tokio::fs::metadata(path)
+            .await
+            .map(|m| m.is_file())
+            .unwrap_or(false);
+        if !is_file {
             return Ok(());
         }
 
@@ -101,16 +95,14 @@ impl FileWatcherService {
 
         tracing::info!("Processing new/modified file: {}", path.display());
 
-        // Remove existing track if present (in case of modification)
+        // Remove existing track if present (in case of modification), then
+        // re-import just this file instead of rescanning the whole directory.
         let path_str = path.to_string_lossy().to_string();
         let _ = LibraryScanner::remove_track_by_path(&self.pool, &path_str).await;
 
-        // Re-scan the parent directory
-        if let Some(parent) = path.parent() {
-            match LibraryScanner::scan_directory(&self.pool, parent, &self.cover_art_folder).await {
-                Ok(_) => tracing::info!("Successfully processed: {}", path.display()),
-                Err(e) => tracing::warn!("Failed to process {}: {}", path.display(), e),
-            }
+        match LibraryScanner::process_audio_file(&self.pool, path, &self.cover_art_folder).await {
+            Ok(_) => tracing::info!("Successfully processed: {}", path.display()),
+            Err(e) => tracing::warn!("Failed to process {}: {}", path.display(), e),
         }
 
         Ok(())

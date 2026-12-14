@@ -18,19 +18,16 @@ pub async fn stream_track(
         .await?
         .ok_or_else(|| AppError::NotFound("Track not found".to_string()))?;
 
-    // Check if file exists
+    // Open without blocking the worker thread; NamedFile handles Range requests.
     let file_path = PathBuf::from(&track.file_path);
-    if !file_path.exists() {
-        return Err(AppError::NotFound(format!(
+    match NamedFile::open_async(&file_path).await {
+        Ok(named_file) => Ok(named_file),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(AppError::NotFound(format!(
             "Audio file not found: {}",
             track.file_path
-        )));
+        ))),
+        Err(e) => Err(e.into()),
     }
-
-    // NamedFile automatically handles Range requests
-    let named_file = NamedFile::open(&file_path)?;
-
-    Ok(named_file)
 }
 
 pub fn configure(cfg: &mut web::ServiceConfig) {
