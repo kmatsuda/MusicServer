@@ -1,29 +1,42 @@
 use crate::config::Settings;
 use crate::error::AppError;
-use crate::services::auth::{AuthService, Claims};
-use actix_web::{dev::ServiceRequest, Error, HttpMessage};
+use crate::services::auth::AuthService;
+use actix_web::{dev::ServiceRequest, web, Error, HttpMessage};
 use actix_web_httpauth::extractors::bearer::BearerAuth;
-use sqlx::PgPool;
 use uuid::Uuid;
 
+/// Bearer トークン（JWT）を検証し、成功時は Claims とユーザー ID をリクエスト拡張に格納する。
+/// `HttpAuthentication::bearer(validator)` として保護対象のスコープに適用する。
 pub async fn validator(
     req: ServiceRequest,
     credentials: BearerAuth,
-) -> Result<ServiceRequest, Error> {
-    let settings = req
-        .app_data::<actix_web::web::Data<Settings>>()
-        .ok_or_else(|| AppError::InternalError("Settings not found".to_string()))?;
+) -> Result<ServiceRequest, (Error, ServiceRequest)> {
+    let settings = match req.app_data::<web::Data<Settings>>() {
+        Some(s) => s.clone(),
+        None => {
+            tracing::error!("Settings not registered as app data");
+            return Err((
+                AppError::InternalError("Server misconfiguration".to_string()).into(),
+                req,
+            ));
+        }
+    };
 
-    let token = credentials.token();
+    let claims = match AuthService::verify_token(credentials.token(), &settings) {
+        Ok(c) => c,
+        Err(e) => return Err((e.into(), req)),
+    };
 
-    let claims = AuthService::verify_token(token, settings)
-        .map_err(|e| actix_web::error::ErrorUnauthorized(e))?;
+    let user_id = match Uuid::parse_str(&claims.sub) {
+        Ok(id) => id,
+        Err(_) => {
+            return Err((
+                AppError::Unauthorized("Invalid user ID in token".to_string()).into(),
+                req,
+            ))
+        }
+    };
 
-    // Parse user ID from claims
-    let user_id = Uuid::parse_str(&claims.sub)
-        .map_err(|_| actix_web::error::ErrorUnauthorized("Invalid user ID in token"))?;
-
-    // Insert claims into request extensions
     req.extensions_mut().insert(claims);
     req.extensions_mut().insert(user_id);
 

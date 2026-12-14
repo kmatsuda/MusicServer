@@ -7,6 +7,7 @@ mod models;
 mod services;
 
 use actix_web::{web, App, HttpResponse, HttpServer};
+use actix_web_httpauth::middleware::HttpAuthentication;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 #[actix_web::main]
@@ -76,13 +77,19 @@ async fn main() -> std::io::Result<()> {
             .route("/", web::get().to(index))
             .service(
                 web::scope("/api")
+                    // Public: register / login
                     .configure(handlers::configure_auth)
-                    .configure(handlers::configure_library)
-                    .configure(handlers::configure_artists)
-                    .configure(handlers::configure_albums)
-                    .configure(handlers::configure_tracks)
-                    .configure(handlers::configure_search)
-                    .configure(handlers::configure_stream),
+                    // Everything else under /api requires a valid JWT
+                    .service(
+                        web::scope("")
+                            .wrap(HttpAuthentication::bearer(middleware::validator))
+                            .configure(handlers::configure_library)
+                            .configure(handlers::configure_artists)
+                            .configure(handlers::configure_albums)
+                            .configure(handlers::configure_tracks)
+                            .configure(handlers::configure_search)
+                            .configure(handlers::configure_stream),
+                    ),
             )
     })
     .bind(&bind_address)?
