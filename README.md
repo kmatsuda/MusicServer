@@ -1,1 +1,126 @@
-# MusicServer
+# Music Server
+
+Navidrome風のセルフホスト型ミュージックストリーミングサーバー（Rust実装）
+
+## 機能
+
+- 🎵 複数の音楽フォーマットに対応（MP3, FLAC, AAC, OGG, M4A）
+- 🔍 高速な全文検索
+- 📱 レスポンシブなWebプレーヤー
+- 🎨 アルバムアート表示
+- 📝 プレイリスト管理
+- 🔐 JWT認証によるセキュアなアクセス
+- 📂 リアルタイムファイルシステム監視
+- ⚡ 高速なストリーミング（Range Request対応）
+
+## 技術スタック
+
+- **言語**: Rust (Edition 2021)
+- **Webフレームワーク**: Actix-web 4.x
+- **データベース**: PostgreSQL + SQLx
+- **認証**: JWT + Argon2
+- **メタデータ抽出**: lofty
+- **ファイルシステム監視**: notify
+
+## セットアップ
+
+詳細なセットアップ手順は [SETUP.md](SETUP.md) を参照してください。
+
+### クイックスタート
+
+1. PostgreSQLのインストールとデータベース作成
+2. `.env`ファイルの設定
+3. ビルドと実行:
+
+```bash
+cargo build --release
+cargo run --release
+```
+
+サーバーは `http://127.0.0.1:8080` で起動します。
+
+## API仕様
+
+API仕様の詳細は [API.md](API.md) を参照してください。
+
+### 主要なエンドポイント
+
+- `POST /api/auth/register` - ユーザー登録
+- `POST /api/auth/login` - ログイン
+- `POST /api/library/scan` - ライブラリスキャン（要認証）
+- `GET /api/artists` - アーティスト一覧
+- `GET /api/albums` - アルバム一覧
+- `GET /api/tracks` - トラック一覧
+- `GET /api/search?q=query` - 検索
+- `GET /api/stream/{id}` - トラックストリーミング
+
+## 実装された機能
+
+### バックエンド（完了）
+- ✅ ユーザー認証システム（JWT + Argon2）
+- ✅ 音楽メタデータ抽出（MP3, FLAC, AAC, OGG, M4A対応）
+- ✅ ライブラリスキャナー（再帰的スキャン）
+- ✅ リアルタイムファイルシステム監視
+- ✅ RESTful API（アーティスト、アルバム、トラック）
+- ✅ 全文検索機能
+- ✅ HTTP Range Request対応ストリーミング
+- ✅ PostgreSQLデータベース統合
+- ✅ 構造化ロギング
+
+### 未実装（今後の開発予定）
+- ⏳ アルバムアート配信API
+- ⏳ プレイリスト管理API
+- ⏳ Web UIフロントエンド
+- ⏳ 音楽プレーヤーUI
+- ⏳ 高度なセキュリティ機能
+- ⏳ パフォーマンス最適化
+
+## アーキテクチャ
+
+プロジェクトはレイヤードアーキテクチャを採用しています：
+
+```
+src/
+├── main.rs              # アプリケーションエントリーポイント
+├── config/              # 設定管理
+├── db/                  # データベース接続
+├── error.rs             # エラー処理
+├── models/              # データモデル（User, Artist, Album, Track, Playlist）
+├── handlers/            # HTTPハンドラー（ルーティング）
+│   ├── auth.rs         # 認証エンドポイント
+│   ├── library.rs      # ライブラリ管理
+│   ├── artists.rs      # アーティストAPI
+│   ├── albums.rs       # アルバムAPI
+│   ├── tracks.rs       # トラックAPI
+│   ├── search.rs       # 検索API
+│   └── stream.rs       # ストリーミングAPI
+├── services/            # ビジネスロジック
+│   ├── auth.rs         # 認証サービス
+│   ├── metadata.rs     # メタデータ抽出
+│   ├── scanner.rs      # ライブラリスキャナー
+│   └── watcher.rs      # ファイルシステム監視
+└── middleware/          # ミドルウェア
+    └── auth.rs         # JWT認証ミドルウェア
+```
+
+- [x] Task 1: プロジェクト初期化とデータベーススキーマ設計
+- [x] Task 2: ユーザー認証システムの実装
+- [x] Task 3: 音楽メタデータ抽出機能の実装
+- [x] Task 4: ライブラリスキャナーの実装
+- [x] Task 5: ファイルシステム監視サービスの実装
+- [x] Task 6: ライブラリ閲覧APIの実装
+- [x] Task 7: 検索機能の実装
+- [x] Task 8: ストリーミング再生機能の実装
+- [ ] Task 9: アルバムアート配信の実装
+- [ ] Task 10: プレイリスト管理APIの実装
+- [ ] Task 11: Web UIの基本構造とレイアウト実装
+- [ ] Task 12: ライブラリブラウジングUIの実装
+- [ ] Task 13: Web音楽プレーヤーUIの実装
+- [ ] Task 14: 検索UIとプレイリストUIの実装
+- [ ] Task 15: エラーハンドリングとロギングの強化
+- [ ] Task 16: パフォーマンス最適化とセキュリティ強化
+- [ ] Task 17: 統合テストとドキュメント作成
+
+## ライセンス
+
+See LICENSE file.

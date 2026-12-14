@@ -1,0 +1,15 @@
+[server]
+host = "127.0.0.1"
+port = 8080
+
+[database]
+url = "postgres://musicuser:musicpass@localhost/musicdb"
+max_connections = 5
+
+[jwt]
+secret = "your-secret-key-change-this-in-production"
+expiration_hours = 24
+
+[library]
+music_folder = "/path/to/your/music"
+cover_art_folder = "./data/covers"
