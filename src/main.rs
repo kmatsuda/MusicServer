@@ -36,14 +36,11 @@ async fn main() -> std::io::Result<()> {
         .expect("Failed to create database pool");
     tracing::info!("Database connection pool created");
 
-    // Run migrations
-    match db::run_migrations(&db_pool).await {
-        Ok(_) => tracing::info!("Database migrations completed successfully"),
-        Err(e) => {
-            // If migrations fail due to already existing tables, log and continue
-            tracing::warn!("Migration warning (may be expected): {}", e);
-        }
-    }
+    // Run migrations (fail fast: serving on a half-migrated schema is worse than not starting)
+    db::run_migrations(&db_pool)
+        .await
+        .expect("Failed to run database migrations");
+    tracing::info!("Database migrations completed successfully");
 
     let server_host = settings.server.host.clone();
     let server_port = settings.server.port;

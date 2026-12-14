@@ -1,5 +1,5 @@
 use crate::error::{AppError, AppResult};
-use crate::models::{Album, Artist, Track};
+use crate::models::{Album, Artist};
 use crate::services::metadata::{AlbumArt, MetadataExtractor};
 use sqlx::PgPool;
 use std::path::{Path, PathBuf};
@@ -7,6 +7,23 @@ use uuid::Uuid;
 use walkdir::WalkDir;
 
 pub struct LibraryScanner;
+
+/// How `process_audio_file` treats a file that is already in the library.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportMode {
+    /// Leave known files untouched (full library scans).
+    SkipExisting,
+    /// Re-read tags and update the existing row in place, keeping its id
+    /// (file watcher: the file was modified).
+    Refresh,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportOutcome {
+    Added,
+    Updated,
+    Skipped,
+}
 
 fn join_error(e: tokio::task::JoinError) -> AppError {
     AppError::InternalError(format!("Background task failed: {}", e))
@@ -30,12 +47,14 @@ impl LibraryScanner {
         let mut result = ScanResult::default();
 
         for path in files {
-            match Self::process_audio_file(pool, &path, cover_art_folder).await {
-                Ok(true) => {
+            match Self::process_audio_file(pool, &path, cover_art_folder, ImportMode::SkipExisting)
+                .await
+            {
+                Ok(ImportOutcome::Added) => {
                     result.tracks_added += 1;
-                    tracing::debug!("Processed: {}", path.display());
+                    tracing::debug!("Added: {}", path.display());
                 }
-                Ok(false) => {}
+                Ok(_) => {}
                 Err(e) => {
                     result.errors += 1;
                     tracing::warn!("Failed to process {}: {}", path.display(), e);
@@ -83,24 +102,26 @@ impl LibraryScanner {
             .collect())
     }
 
-    /// Import a single audio file. Returns `Ok(true)` if a track was added and
-    /// `Ok(false)` if it was already in the library.
+    /// Import a single audio file. Existing tracks are matched by `file_path`
+    /// and updated in place, so a track keeps its id across modifications.
     pub async fn process_audio_file(
         pool: &PgPool,
         file_path: &Path,
         cover_art_folder: &str,
-    ) -> AppResult<bool> {
+        mode: ImportMode,
+    ) -> AppResult<ImportOutcome> {
         let path_str = file_path.to_string_lossy().to_string();
 
-        // Check if track already exists
-        let existing: Option<Track> = sqlx::query_as("SELECT * FROM tracks WHERE file_path = $1")
-            .bind(&path_str)
-            .fetch_optional(pool)
-            .await?;
-
-        if existing.is_some() {
-            tracing::debug!("Track already exists, skipping: {}", path_str);
-            return Ok(false);
+        if mode == ImportMode::SkipExisting {
+            let exists: bool =
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tracks WHERE file_path = $1)")
+                    .bind(&path_str)
+                    .fetch_one(pool)
+                    .await?;
+            if exists {
+                tracing::debug!("Track already exists, skipping: {}", path_str);
+                return Ok(ImportOutcome::Skipped);
+            }
         }
 
         // Tag parsing reads the file synchronously: run it on the blocking pool.
@@ -115,14 +136,12 @@ impl LibraryScanner {
         .await
         .map_err(join_error)??;
 
-        // Get or create artist
         let artist_name = metadata
             .artist
             .clone()
             .unwrap_or_else(|| "Unknown Artist".to_string());
         let artist = Self::get_or_create_artist(pool, &artist_name).await?;
 
-        // Save album art if available
         let album_art_path = match album_art {
             Some(art) => Self::save_album_art(
                 &art,
@@ -136,7 +155,6 @@ impl LibraryScanner {
             None => None,
         };
 
-        // Get or create album
         let album_title = metadata
             .album
             .clone()
@@ -150,14 +168,21 @@ impl LibraryScanner {
         )
         .await?;
 
-        // Create track
         let track_title = metadata
             .title
             .unwrap_or_else(|| "Unknown Track".to_string());
 
-        sqlx::query(
-            "INSERT INTO tracks (album_id, title, track_number, duration, file_path, file_format) 
-             VALUES ($1, $2, $3, $4, $5, $6)",
+        // Upsert keyed on file_path. `xmax = 0` is true only for a freshly inserted row.
+        let inserted: bool = sqlx::query_scalar(
+            "INSERT INTO tracks (album_id, title, track_number, duration, file_path, file_format)
+             VALUES ($1, $2, $3, $4, $5, $6)
+             ON CONFLICT (file_path) DO UPDATE SET
+                 album_id = EXCLUDED.album_id,
+                 title = EXCLUDED.title,
+                 track_number = EXCLUDED.track_number,
+                 duration = EXCLUDED.duration,
+                 file_format = EXCLUDED.file_format
+             RETURNING (xmax = 0)",
         )
         .bind(album.id)
         .bind(&track_title)
@@ -165,25 +190,22 @@ impl LibraryScanner {
         .bind(metadata.duration.map(|d| d as i32))
         .bind(&path_str)
         .bind(&metadata.format)
-        .execute(pool)
+        .fetch_one(pool)
         .await?;
 
-        Ok(true)
+        Ok(if inserted {
+            ImportOutcome::Added
+        } else {
+            ImportOutcome::Updated
+        })
     }
 
     async fn get_or_create_artist(pool: &PgPool, name: &str) -> AppResult<Artist> {
-        // Try to find existing artist
-        if let Some(artist) = sqlx::query_as::<_, Artist>("SELECT * FROM artists WHERE name = $1")
-            .bind(name)
-            .fetch_optional(pool)
-            .await?
-        {
-            return Ok(artist);
-        }
-
-        // Create new artist
+        // Atomic get-or-create; the no-op update makes RETURNING yield the existing row.
         let artist = sqlx::query_as::<_, Artist>(
-            "INSERT INTO artists (name) VALUES ($1) RETURNING *",
+            "INSERT INTO artists (name) VALUES ($1)
+             ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
+             RETURNING *",
         )
         .bind(name)
         .fetch_one(pool)
@@ -199,22 +221,14 @@ impl LibraryScanner {
         year: Option<i32>,
         album_art_path: Option<&str>,
     ) -> AppResult<Album> {
-        // Try to find existing album
-        if let Some(album) = sqlx::query_as::<_, Album>(
-            "SELECT * FROM albums WHERE artist_id = $1 AND title = $2",
-        )
-        .bind(artist_id)
-        .bind(title)
-        .fetch_optional(pool)
-        .await?
-        {
-            return Ok(album);
-        }
-
-        // Create new album
+        // Atomic get-or-create; fills in year / art if the existing row lacks them.
         let album = sqlx::query_as::<_, Album>(
-            "INSERT INTO albums (artist_id, title, year, album_art_path) 
-             VALUES ($1, $2, $3, $4) RETURNING *",
+            "INSERT INTO albums (artist_id, title, year, album_art_path)
+             VALUES ($1, $2, $3, $4)
+             ON CONFLICT (artist_id, title) DO UPDATE SET
+                 year = COALESCE(albums.year, EXCLUDED.year),
+                 album_art_path = COALESCE(albums.album_art_path, EXCLUDED.album_art_path)
+             RETURNING *",
         )
         .bind(artist_id)
         .bind(title)
@@ -262,6 +276,26 @@ impl LibraryScanner {
         tracing::info!("Removed track: {}", file_path);
 
         Ok(())
+    }
+
+    /// Remove every track whose file lives under `dir_path` (a deleted directory).
+    pub async fn remove_tracks_under_dir(pool: &PgPool, dir_path: &Path) -> AppResult<u64> {
+        let mut prefix = dir_path.to_string_lossy().to_string();
+        if !prefix.ends_with(std::path::MAIN_SEPARATOR) {
+            prefix.push(std::path::MAIN_SEPARATOR);
+        }
+
+        let removed = sqlx::query("DELETE FROM tracks WHERE left(file_path, length($1)) = $1")
+            .bind(&prefix)
+            .execute(pool)
+            .await?
+            .rows_affected();
+
+        if removed > 0 {
+            tracing::info!("Removed {} tracks under: {}", removed, dir_path.display());
+        }
+
+        Ok(removed)
     }
 }
 

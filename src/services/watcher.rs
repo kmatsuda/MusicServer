@@ -1,10 +1,19 @@
 use crate::error::{AppError, AppResult};
+use crate::services::scanner::{ImportMode, ImportOutcome};
 use crate::services::{LibraryScanner, MetadataExtractor};
 use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use sqlx::PgPool;
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::sync::mpsc;
+use tokio::time::Instant;
+
+/// A path is processed once no new event has arrived for it for this long.
+/// Copying a file emits a burst of create/modify events; this collapses the
+/// burst into one import and avoids reading a half-written file.
+const DEBOUNCE: Duration = Duration::from_secs(2);
+const FLUSH_INTERVAL: Duration = Duration::from_millis(500);
 
 pub struct FileWatcherService {
     pool: PgPool,
@@ -45,10 +54,39 @@ impl FileWatcherService {
 
         tracing::info!("File watcher is now monitoring: {}", self.music_folder);
 
+        // path -> time of the most recent event for it
+        let mut pending: HashMap<PathBuf, Instant> = HashMap::new();
+        let mut ticker = tokio::time::interval(FLUSH_INTERVAL);
+
         // `watcher` must stay alive for as long as we receive events.
-        while let Some(event) = rx.recv().await {
-            if let Err(e) = self.handle_event(event).await {
-                tracing::error!("Error handling file event: {}", e);
+        loop {
+            tokio::select! {
+                maybe_event = rx.recv() => {
+                    let Some(event) = maybe_event else { break };
+                    if matches!(
+                        event.kind,
+                        EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_)
+                    ) {
+                        let now = Instant::now();
+                        for path in event.paths {
+                            pending.insert(path, now);
+                        }
+                    }
+                }
+                _ = ticker.tick() => {
+                    let now = Instant::now();
+                    let ready: Vec<PathBuf> = pending
+                        .iter()
+                        .filter(|(_, last)| now.duration_since(**last) >= DEBOUNCE)
+                        .map(|(path, _)| path.clone())
+                        .collect();
+                    for path in ready {
+                        pending.remove(&path);
+                        if let Err(e) = self.sync_path(&path).await {
+                            tracing::error!("Error handling change to {}: {}", path.display(), e);
+                        }
+                    }
+                }
             }
         }
 
@@ -57,64 +95,72 @@ impl FileWatcherService {
         Ok(())
     }
 
-    async fn handle_event(&self, event: Event) -> AppResult<()> {
-        match event.kind {
-            EventKind::Create(_) | EventKind::Modify(_) => {
-                for path in event.paths {
-                    self.handle_file_added_or_modified(&path).await?;
+    /// Bring the library in line with the current state of `path` on disk.
+    /// Deciding from the filesystem (rather than the event kind) handles renames,
+    /// atomic saves and create-then-delete sequences uniformly.
+    async fn sync_path(&self, path: &Path) -> AppResult<()> {
+        match tokio::fs::metadata(path).await {
+            Ok(meta) if meta.is_file() => self.sync_file(path).await,
+            Ok(meta) if meta.is_dir() => {
+                // A directory appeared (e.g. an album folder was copied or moved in).
+                // Import anything not yet known; already-known files are skipped.
+                let result =
+                    LibraryScanner::scan_directory(&self.pool, path, &self.cover_art_folder)
+                        .await?;
+                tracing::info!(
+                    "Scanned directory {}: {} tracks added, {} errors",
+                    path.display(),
+                    result.tracks_added,
+                    result.errors
+                );
+                Ok(())
+            }
+            Ok(_) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if Self::is_audio_file(path) {
+                    LibraryScanner::remove_track_by_path(
+                        &self.pool,
+                        &path.to_string_lossy(),
+                    )
+                    .await
+                } else {
+                    // Could have been a directory: drop anything that lived under it.
+                    LibraryScanner::remove_tracks_under_dir(&self.pool, path)
+                        .await
+                        .map(|_| ())
                 }
             }
-            EventKind::Remove(_) => {
-                for path in event.paths {
-                    self.handle_file_removed(&path).await?;
-                }
-            }
-            _ => {}
+            Err(e) => Err(e.into()),
         }
-
-        Ok(())
     }
 
-    async fn handle_file_added_or_modified(&self, path: &Path) -> AppResult<()> {
-        let is_file = tokio::fs::metadata(path)
-            .await
-            .map(|m| m.is_file())
-            .unwrap_or(false);
-        if !is_file {
+    async fn sync_file(&self, path: &Path) -> AppResult<()> {
+        if !Self::is_audio_file(path) {
             return Ok(());
         }
 
-        let extension = match path.extension().and_then(|s| s.to_str()) {
-            Some(ext) => ext.to_lowercase(),
-            None => return Ok(()),
-        };
-
-        if !MetadataExtractor::is_supported_format(&extension) {
-            return Ok(());
-        }
-
-        tracing::info!("Processing new/modified file: {}", path.display());
-
-        // Remove existing track if present (in case of modification), then
-        // re-import just this file instead of rescanning the whole directory.
-        let path_str = path.to_string_lossy().to_string();
-        let _ = LibraryScanner::remove_track_by_path(&self.pool, &path_str).await;
-
-        match LibraryScanner::process_audio_file(&self.pool, path, &self.cover_art_folder).await {
-            Ok(_) => tracing::info!("Successfully processed: {}", path.display()),
+        // Refresh updates the existing row in place, so the track id is stable.
+        match LibraryScanner::process_audio_file(
+            &self.pool,
+            path,
+            &self.cover_art_folder,
+            ImportMode::Refresh,
+        )
+        .await
+        {
+            Ok(ImportOutcome::Added) => tracing::info!("Added: {}", path.display()),
+            Ok(ImportOutcome::Updated) => tracing::info!("Updated: {}", path.display()),
+            Ok(ImportOutcome::Skipped) => {}
             Err(e) => tracing::warn!("Failed to process {}: {}", path.display(), e),
         }
 
         Ok(())
     }
 
-    async fn handle_file_removed(&self, path: &Path) -> AppResult<()> {
-        let path_str = path.to_string_lossy().to_string();
-
-        tracing::info!("Processing removed file: {}", path_str);
-
-        LibraryScanner::remove_track_by_path(&self.pool, &path_str).await?;
-
-        Ok(())
+    fn is_audio_file(path: &Path) -> bool {
+        path.extension()
+            .and_then(|s| s.to_str())
+            .map(MetadataExtractor::is_supported_format)
+            .unwrap_or(false)
     }
 }
