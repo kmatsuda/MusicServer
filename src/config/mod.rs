@@ -48,4 +48,10 @@ impl Settings {
             .build()?
             .try_deserialize()
     }
+
+    /// True for the sample secrets shipped in the examples or anything too short.
+    pub fn jwt_secret_is_weak(&self) -> bool {
+        let secret = &self.jwt.secret;
+        secret.len() < 32 || secret.contains("change-this") || secret.contains("your-secret")
+    }
 }

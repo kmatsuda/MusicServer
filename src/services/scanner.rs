@@ -1,7 +1,9 @@
 use crate::error::{AppError, AppResult};
 use crate::models::{Album, Artist};
+use crate::services::covers;
 use crate::services::metadata::{AlbumArt, MetadataExtractor};
 use sqlx::PgPool;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 use walkdir::WalkDir;
@@ -29,7 +31,26 @@ fn join_error(e: tokio::task::JoinError) -> AppError {
     AppError::InternalError(format!("Background task failed: {}", e))
 }
 
+struct CollectedFiles {
+    /// Canonical path of the scanned directory.
+    root: PathBuf,
+    files: Vec<PathBuf>,
+    /// Some entries could not be read; the file list may be incomplete.
+    had_errors: bool,
+}
+
+/// `dir` as a string ending in a path separator, for prefix matching.
+fn dir_prefix(dir: &Path) -> String {
+    let mut prefix = dir.to_string_lossy().to_string();
+    if !prefix.ends_with(std::path::MAIN_SEPARATOR) {
+        prefix.push(std::path::MAIN_SEPARATOR);
+    }
+    prefix
+}
+
 impl LibraryScanner {
+    /// Import new audio files under `directory`, remove tracks whose files no
+    /// longer exist there, and drop albums / artists left without tracks.
     pub async fn scan_directory<P: AsRef<Path>>(
         pool: &PgPool,
         directory: P,
@@ -40,14 +61,14 @@ impl LibraryScanner {
         tracing::info!("Starting library scan: {}", dir_path.display());
 
         // Walking the tree is blocking filesystem I/O: keep it off the async threads.
-        let files = tokio::task::spawn_blocking(move || Self::collect_audio_files(&dir_path))
+        let collected = tokio::task::spawn_blocking(move || Self::collect_audio_files(&dir_path))
             .await
             .map_err(join_error)??;
 
         let mut result = ScanResult::default();
 
-        for path in files {
-            match Self::process_audio_file(pool, &path, cover_art_folder, ImportMode::SkipExisting)
+        for path in &collected.files {
+            match Self::process_audio_file(pool, path, cover_art_folder, ImportMode::SkipExisting)
                 .await
             {
                 Ok(ImportOutcome::Added) => {
@@ -62,9 +83,28 @@ impl LibraryScanner {
             }
         }
 
+        if collected.had_errors {
+            // An unreadable subdirectory would look like deleted files: don't prune.
+            tracing::warn!(
+                "Some entries under {} could not be read; not removing missing tracks",
+                collected.root.display()
+            );
+        } else {
+            let found: HashSet<String> = collected
+                .files
+                .iter()
+                .map(|p| p.to_string_lossy().to_string())
+                .collect();
+            result.tracks_removed =
+                Self::remove_missing_tracks(pool, &collected.root, &found).await?;
+        }
+
+        Self::cleanup_orphans(pool, cover_art_folder).await?;
+
         tracing::info!(
-            "Scan completed: {} tracks added, {} errors",
+            "Scan completed: {} tracks added, {} removed, {} errors",
             result.tracks_added,
+            result.tracks_removed,
             result.errors
         );
 
@@ -72,36 +112,72 @@ impl LibraryScanner {
     }
 
     /// Blocking: recursively list supported audio files under `dir_path`.
-    fn collect_audio_files(dir_path: &Path) -> AppResult<Vec<PathBuf>> {
-        if !dir_path.exists() {
-            // Server misconfiguration, not a client error: InternalError keeps the
-            // path out of the HTTP response (it is logged instead).
-            return Err(AppError::InternalError(format!(
-                "Directory does not exist: {}",
-                dir_path.display()
-            )));
-        }
-
-        if !dir_path.is_dir() {
+    fn collect_audio_files(dir_path: &Path) -> AppResult<CollectedFiles> {
+        // Server misconfiguration, not a client error: InternalError keeps the
+        // path out of the HTTP response (it is logged instead).
+        let root = std::fs::canonicalize(dir_path).map_err(|e| {
+            AppError::InternalError(format!("Cannot open {}: {}", dir_path.display(), e))
+        })?;
+        if !root.is_dir() {
             return Err(AppError::InternalError(format!(
                 "Path is not a directory: {}",
-                dir_path.display()
+                root.display()
             )));
         }
 
-        Ok(WalkDir::new(dir_path)
+        let mut files = Vec::new();
+        let mut had_errors = false;
+        // Skip hidden entries: macOS AppleDouble files ("._song.mp3" on exFAT/FAT
+        // volumes), .Trashes, .Spotlight-V100, ... (never descends into them).
+        let walker = WalkDir::new(&root)
             .follow_links(true)
             .into_iter()
-            .filter_map(|e| e.ok())
-            .filter(|entry| entry.file_type().is_file())
-            .map(|entry| entry.into_path())
-            .filter(|path| {
-                path.extension()
-                    .and_then(|s| s.to_str())
-                    .map(MetadataExtractor::is_supported_format)
-                    .unwrap_or(false)
-            })
-            .collect())
+            .filter_entry(|e| e.depth() == 0 || !is_hidden(e.path()));
+        for entry in walker {
+            match entry {
+                Ok(entry) => {
+                    if entry.file_type().is_file() && is_audio_file(entry.path()) {
+                        files.push(entry.into_path());
+                    }
+                }
+                Err(e) => {
+                    had_errors = true;
+                    tracing::warn!("Cannot read library entry: {}", e);
+                }
+            }
+        }
+
+        Ok(CollectedFiles {
+            root,
+            files,
+            had_errors,
+        })
+    }
+
+    async fn remove_missing_tracks(
+        pool: &PgPool,
+        root: &Path,
+        found: &HashSet<String>,
+    ) -> AppResult<usize> {
+        let known: Vec<String> = sqlx::query_scalar(
+            "SELECT file_path FROM tracks WHERE left(file_path, length($1)) = $1",
+        )
+        .bind(dir_prefix(root))
+        .fetch_all(pool)
+        .await?;
+
+        let missing: Vec<String> = known.into_iter().filter(|p| !found.contains(p)).collect();
+        if missing.is_empty() {
+            return Ok(0);
+        }
+
+        let removed = sqlx::query("DELETE FROM tracks WHERE file_path = ANY($1)")
+            .bind(&missing)
+            .execute(pool)
+            .await?
+            .rows_affected();
+        tracing::info!("Removed {} tracks whose files no longer exist", removed);
+        Ok(removed as usize)
     }
 
     /// Import a single audio file. Existing tracks are matched by `file_path`
@@ -128,15 +204,10 @@ impl LibraryScanner {
 
         // Tag parsing reads the file synchronously: run it on the blocking pool.
         let owned_path = file_path.to_path_buf();
-        let (metadata, album_art) = tokio::task::spawn_blocking(move || {
-            let metadata = MetadataExtractor::extract_metadata(&owned_path)?;
-            let album_art = MetadataExtractor::extract_album_art(&owned_path)
-                .ok()
-                .flatten();
-            Ok::<_, AppError>((metadata, album_art))
-        })
-        .await
-        .map_err(join_error)??;
+        let (metadata, album_art) =
+            tokio::task::spawn_blocking(move || MetadataExtractor::read(&owned_path))
+                .await
+                .map_err(join_error)??;
 
         let artist_name = metadata
             .artist
@@ -144,31 +215,31 @@ impl LibraryScanner {
             .unwrap_or_else(|| "Unknown Artist".to_string());
         let artist = Self::get_or_create_artist(pool, &artist_name).await?;
 
-        let album_art_path = match album_art {
-            Some(art) => Self::save_album_art(
-                &art,
-                cover_art_folder,
-                &artist_name,
-                metadata.album.as_deref(),
-            )
-            .await
-            .map_err(|e| tracing::warn!("Failed to save album art for {}: {}", path_str, e))
-            .ok(),
-            None => None,
-        };
-
         let album_title = metadata
             .album
             .clone()
             .unwrap_or_else(|| "Unknown Album".to_string());
-        let album = Self::get_or_create_album(
-            pool,
-            &artist.id,
-            &album_title,
-            metadata.year,
-            album_art_path.as_deref(),
-        )
-        .await?;
+        let album =
+            Self::get_or_create_album(pool, &artist.id, &album_title, metadata.year).await?;
+
+        // Save the cover once per album, named by album id (no name collisions).
+        if album.album_art_path.is_none() {
+            if let Some(art) = album_art {
+                match Self::save_album_art(&art, cover_art_folder, album.id).await {
+                    Ok(cover_path) => {
+                        sqlx::query(
+                            "UPDATE albums SET album_art_path = $2 \
+                             WHERE id = $1 AND album_art_path IS NULL",
+                        )
+                        .bind(album.id)
+                        .bind(&cover_path)
+                        .execute(pool)
+                        .await?;
+                    }
+                    Err(e) => tracing::warn!("Failed to save album art for {}: {}", path_str, e),
+                }
+            }
+        }
 
         let track_title = metadata
             .title
@@ -221,21 +292,18 @@ impl LibraryScanner {
         artist_id: &Uuid,
         title: &str,
         year: Option<i32>,
-        album_art_path: Option<&str>,
     ) -> AppResult<Album> {
-        // Atomic get-or-create; fills in year / art if the existing row lacks them.
+        // Atomic get-or-create; fills in the year if the existing row lacks it.
         let album = sqlx::query_as::<_, Album>(
-            "INSERT INTO albums (artist_id, title, year, album_art_path)
-             VALUES ($1, $2, $3, $4)
+            "INSERT INTO albums (artist_id, title, year)
+             VALUES ($1, $2, $3)
              ON CONFLICT (artist_id, title) DO UPDATE SET
-                 year = COALESCE(albums.year, EXCLUDED.year),
-                 album_art_path = COALESCE(albums.album_art_path, EXCLUDED.album_art_path)
+                 year = COALESCE(albums.year, EXCLUDED.year)
              RETURNING *",
         )
         .bind(artist_id)
         .bind(title)
         .bind(year)
-        .bind(album_art_path)
         .fetch_one(pool)
         .await?;
 
@@ -245,28 +313,77 @@ impl LibraryScanner {
     async fn save_album_art(
         art: &AlbumArt,
         cover_art_folder: &str,
-        artist_name: &str,
-        album_name: Option<&str>,
+        album_id: Uuid,
     ) -> AppResult<String> {
         tokio::fs::create_dir_all(cover_art_folder).await?;
 
-        let sanitized_artist = artist_name.replace(['/', '\\'], "_");
-        let sanitized_album = album_name.unwrap_or("Unknown").replace(['/', '\\'], "_");
-
         let extension = if art.mime_type.contains("png") {
             "png"
+        } else if art.mime_type.contains("webp") {
+            "webp"
         } else {
             "jpg"
         };
 
-        let filename = format!("{}_{}.{}", sanitized_artist, sanitized_album, extension);
-        let cover_path = PathBuf::from(cover_art_folder).join(&filename);
-
+        let cover_path =
+            PathBuf::from(cover_art_folder).join(format!("{}.{}", album_id, extension));
         tokio::fs::write(&cover_path, &art.data).await?;
 
         tracing::debug!("Saved album art: {}", cover_path.display());
 
         Ok(cover_path.to_string_lossy().to_string())
+    }
+
+    /// Delete albums that no longer have tracks (and their cover files), then
+    /// artists that no longer have albums.
+    pub async fn cleanup_orphans(pool: &PgPool, cover_art_folder: &str) -> AppResult<()> {
+        let art_paths: Vec<Option<String>> = sqlx::query_scalar(
+            "DELETE FROM albums al
+             WHERE NOT EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = al.id)
+             RETURNING al.album_art_path",
+        )
+        .fetch_all(pool)
+        .await?;
+        let removed_albums = art_paths.len();
+
+        for stored in art_paths.into_iter().flatten() {
+            // Older covers were named by artist/album and could be shared.
+            let still_used: bool =
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM albums WHERE album_art_path = $1)")
+                    .bind(&stored)
+                    .fetch_one(pool)
+                    .await?;
+            if still_used {
+                continue;
+            }
+            let folder = cover_art_folder.to_string();
+            let resolved =
+                tokio::task::spawn_blocking(move || covers::resolve_cover_path(&folder, &stored))
+                    .await
+                    .map_err(join_error)?;
+            if let Some(path) = resolved {
+                if let Err(e) = tokio::fs::remove_file(&path).await {
+                    tracing::debug!("Could not remove cover {}: {}", path.display(), e);
+                }
+            }
+        }
+
+        let removed_artists = sqlx::query(
+            "DELETE FROM artists ar
+             WHERE NOT EXISTS (SELECT 1 FROM albums al WHERE al.artist_id = ar.id)",
+        )
+        .execute(pool)
+        .await?
+        .rows_affected();
+
+        if removed_albums > 0 || removed_artists > 0 {
+            tracing::info!(
+                "Removed {} empty albums and {} empty artists",
+                removed_albums,
+                removed_artists
+            );
+        }
+        Ok(())
     }
 
     pub async fn remove_track_by_path(pool: &PgPool, file_path: &str) -> AppResult<()> {
@@ -282,13 +399,8 @@ impl LibraryScanner {
 
     /// Remove every track whose file lives under `dir_path` (a deleted directory).
     pub async fn remove_tracks_under_dir(pool: &PgPool, dir_path: &Path) -> AppResult<u64> {
-        let mut prefix = dir_path.to_string_lossy().to_string();
-        if !prefix.ends_with(std::path::MAIN_SEPARATOR) {
-            prefix.push(std::path::MAIN_SEPARATOR);
-        }
-
         let removed = sqlx::query("DELETE FROM tracks WHERE left(file_path, length($1)) = $1")
-            .bind(&prefix)
+            .bind(dir_prefix(dir_path))
             .execute(pool)
             .await?
             .rows_affected();
@@ -301,8 +413,42 @@ impl LibraryScanner {
     }
 }
 
+fn is_hidden(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| n.starts_with('.'))
+        .unwrap_or(false)
+}
+
+/// A supported, non-hidden audio file name (the watcher uses this too).
+pub fn is_audio_file(path: &Path) -> bool {
+    !is_hidden(path)
+        && path
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(MetadataExtractor::is_supported_format)
+            .unwrap_or(false)
+}
+
 #[derive(Debug, Default)]
 pub struct ScanResult {
     pub tracks_added: usize,
+    pub tracks_removed: usize,
     pub errors: usize,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_audio_file;
+    use std::path::Path;
+
+    #[test]
+    fn audio_file_filter() {
+        assert!(is_audio_file(Path::new("/m/a/song.MP3")));
+        assert!(is_audio_file(Path::new("/m/a/song.flac")));
+        assert!(!is_audio_file(Path::new("/m/a/._song.mp3")), "AppleDouble");
+        assert!(!is_audio_file(Path::new("/m/a/.hidden.wav")));
+        assert!(!is_audio_file(Path::new("/m/a/notes.txt")));
+        assert!(!is_audio_file(Path::new("/m/a/noext")));
+    }
 }

@@ -70,7 +70,8 @@ MUSIC_SERVER__LIBRARY__MUSIC_FOLDER=/path/to/your/music
 # アルバムアートの保存先
 MUSIC_SERVER__LIBRARY__COVER_ART_FOLDER=./data/covers
 
-# JWT秘密鍵（本番環境では必ず変更してください！）
+# JWT秘密鍵（32 文字以上のランダムな値に必ず変更してください！）
+# 例: openssl rand -base64 48
 MUSIC_SERVER__JWT__SECRET=your-very-secret-key-change-this
 
 # サーバー設定
@@ -89,6 +90,9 @@ cargo run --release
 ```
 
 データベースのテーブルは起動時に `migrations/` から自動作成・更新されます（適用済みのものは `_sqlx_migrations` テーブルで管理）。マイグレーションに失敗した場合、サーバーは起動しません。
+検索高速化のため `pg_trgm` 拡張を作成します（trusted 拡張なので、データベースに CREATE 権限があれば一般ユーザーでも作成できます）。
+
+JWT 秘密鍵がサンプル値のまま、または 32 文字未満の場合は起動時に警告が出ます。
 
 サーバーが起動すると、以下のようなログが表示されます：
 ```
@@ -103,6 +107,15 @@ INFO  music_server: Starting HTTP server at 127.0.0.1:8080
 
 ## 使い方
 
+### Web UI（推奨）
+
+ブラウザで `http://127.0.0.1:8080/` を開き、「新規登録」でユーザーを作成してください。
+サイドバーの「ライブラリをスキャン」で音楽フォルダを取り込むと、アルバム・アーティスト・曲の一覧、
+検索、再生（キュー・シーク・音量）、プレイリストの作成・編集ができます。
+スペースキーで再生／一時停止、OS のメディアキーにも対応しています。
+
+以下は API を直接使う場合の手順です。
+
 ### 1. ユーザー登録
 
 ```bash
@@ -112,6 +125,7 @@ curl -X POST http://localhost:8080/api/auth/register \
 ```
 
 レスポンスからJWTトークンを保存してください。ユーザー名は 3〜32 文字（英数字と `_` `-` `.`）、パスワードは 8〜128 文字です。
+登録・ログインは同一 IP から 1 分あたり 10 回までです（超えると 429）。
 
 ```bash
 export TOKEN="<レスポンスの token>"
@@ -124,7 +138,8 @@ curl -X POST http://localhost:8080/api/library/scan \
   -H "Authorization: Bearer $TOKEN"
 ```
 
-これにより、設定した音楽フォルダが再帰的にスキャンされ、メタデータがデータベースに保存されます。
+これにより、設定した音楽フォルダが再帰的にスキャンされ、メタデータとアルバムアートがデータベース・カバーフォルダに保存されます。
+削除されたファイルのトラックや空になったアルバム・アーティストも整理されます。`.` で始まるファイル（macOS の `._*` など）は無視します。
 
 ### 3. 音楽の閲覧
 
@@ -144,9 +159,16 @@ curl -H "Authorization: Bearer $TOKEN" "http://localhost:8080/api/search?q=beatl
 
 ### 4. 音楽の再生
 
-ストリーミングも認証が必要です。現状はブラウザの URL 直打ちや `<audio src>` では Authorization ヘッダーを付けられないため、curl などで確認してください：
+ストリーミングとアルバムアートも認証が必要です。ヘッダーを付けられる場合はそのまま：
 ```bash
 curl -H "Authorization: Bearer $TOKEN" -o track.mp3 http://localhost:8080/api/stream/{track_id}
+```
+
+`<audio>` / `<img>` などヘッダーを付けられない場合は、再生・画像専用のメディアトークン（最長 12 時間有効）を
+発行してクエリに付けます（Web UI はこれを自動で行います）：
+```bash
+MEDIA=$(curl -s -X POST -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/media-token | jq -r .token)
+open "http://localhost:8080/api/stream/{track_id}?token=$MEDIA"
 ```
 
 ## トラブルシューティング
@@ -164,6 +186,11 @@ curl -H "Authorization: Bearer $TOKEN" -o track.mp3 http://localhost:8080/api/st
 - 依存関係のキャッシュをクリア: `cargo clean`
 - 再ビルド: `cargo build --release`
 
+### スキャン結果の `errors` が 0 にならない
+
+- サーバーログの `Failed to process ...` に対象ファイルと理由が出ます
+- タグが壊れているファイルは音声情報のみで取り込みます（タイトルはファイル名）。それでも失敗する場合はファイル自体が破損しています
+
 ### 音楽ファイルがスキャンされない
 
 - 音楽フォルダのパスが正しいか確認
@@ -175,6 +202,21 @@ curl -H "Authorization: Bearer $TOKEN" -o track.mp3 http://localhost:8080/api/st
 
 - ファイルシステムの通知機能がサポートされているか確認
 - ファイル数が多すぎる場合は、システムの制限を引き上げる必要がある場合があります
+
+## テスト
+
+```bash
+# ユニットテスト（DB 不要）
+cargo test
+
+# 統合テスト（tests/api.rs）も実行する場合: データベースを作成できるユーザーの接続 URL を指定
+TEST_DATABASE_URL=postgres://localhost/postgres cargo test
+```
+
+統合テストはテストごとに一時データベース `music_test_<uuid>` を作成してマイグレーションを適用し、
+終了時に削除します。`TEST_DATABASE_URL` が未設定の場合、統合テストはスキップされます。
+認証・メディアトークン・スキャン・閲覧・検索・ストリーミング（Range）・アルバムアート・
+プレイリスト（所有者チェック含む）・レート制限・入力検証・Web UI 配信とセキュリティヘッダーを確認します。
 
 ## 開発モード
 
@@ -188,8 +230,6 @@ cargo watch -x run
 
 ## 次のステップ
 
-- Web UIの実装（現在APIのみ）
-- プレイリスト機能の追加
 - トランスコーディング機能
-- マルチユーザー対応の強化
+- マルチユーザー対応の強化（管理者ロール、ライブラリスキャンの権限分離）
 - モバイルアプリのサポート

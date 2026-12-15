@@ -8,6 +8,8 @@ pub enum AppError {
     NotFound(String),
     Unauthorized(String),
     BadRequest(String),
+    Conflict(String),
+    TooManyRequests(String),
     InternalError(String),
     IoError(std::io::Error),
     MetadataError(String),
@@ -30,6 +32,8 @@ impl fmt::Display for AppError {
             AppError::NotFound(msg) => write!(f, "Not found: {}", msg),
             AppError::Unauthorized(msg) => write!(f, "Unauthorized: {}", msg),
             AppError::BadRequest(msg) => write!(f, "Bad request: {}", msg),
+            AppError::Conflict(msg) => write!(f, "Conflict: {}", msg),
+            AppError::TooManyRequests(msg) => write!(f, "Too many requests: {}", msg),
             AppError::InternalError(msg) => write!(f, "Internal error: {}", msg),
             AppError::IoError(e) => write!(f, "IO error: {}", e),
             AppError::MetadataError(msg) => write!(f, "Metadata error: {}", msg),
@@ -43,6 +47,8 @@ impl AppError {
             AppError::NotFound(_) => "not_found",
             AppError::Unauthorized(_) => "unauthorized",
             AppError::BadRequest(_) => "bad_request",
+            AppError::Conflict(_) => "conflict",
+            AppError::TooManyRequests(_) => "too_many_requests",
             AppError::DatabaseError(_)
             | AppError::InternalError(_)
             | AppError::IoError(_)
@@ -53,9 +59,11 @@ impl AppError {
     /// The message that is safe to show to API clients.
     fn public_message(&self) -> &str {
         match self {
-            AppError::NotFound(msg) | AppError::Unauthorized(msg) | AppError::BadRequest(msg) => {
-                msg
-            }
+            AppError::NotFound(msg)
+            | AppError::Unauthorized(msg)
+            | AppError::BadRequest(msg)
+            | AppError::Conflict(msg)
+            | AppError::TooManyRequests(msg) => msg,
             _ => INTERNAL_ERROR_MESSAGE,
         }
     }
@@ -67,6 +75,8 @@ impl ResponseError for AppError {
             AppError::NotFound(_) => StatusCode::NOT_FOUND,
             AppError::Unauthorized(_) => StatusCode::UNAUTHORIZED,
             AppError::BadRequest(_) => StatusCode::BAD_REQUEST,
+            AppError::Conflict(_) => StatusCode::CONFLICT,
+            AppError::TooManyRequests(_) => StatusCode::TOO_MANY_REQUESTS,
             AppError::DatabaseError(_)
             | AppError::InternalError(_)
             | AppError::IoError(_)

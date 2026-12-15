@@ -47,7 +47,11 @@ INFO  music_server: Database migrations completed successfully
 INFO  music_server: Starting HTTP server at 127.0.0.1:8080
 ```
 
-### 4. 動作確認
+### 4. Web UI を開く
+
+ブラウザで http://127.0.0.1:8080/ を開き、「新規登録」→「ライブラリをスキャン」で音楽を取り込めば再生できます。
+
+### 5. API での動作確認（任意）
 
 別のターミナルで以下を実行：
 
@@ -77,7 +81,7 @@ curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/albums
 curl -H "Authorization: Bearer $TOKEN" "http://localhost:8080/api/search?q=test"
 ```
 
-### 5. 音楽ファイルの追加
+### 6. 音楽ファイルの追加
 
 設定した音楽フォルダに音楽ファイルを追加：
 
@@ -132,14 +136,8 @@ export RUST_LOG=debug
 - `GET /api/tracks` - トラック一覧
 - `GET /api/search?q=query` - 検索
 - `GET /api/stream/{track_id}` - ストリーミング再生
+- `GET /api/albums/{id}/cover` - アルバムアート
+- `GET/POST /api/playlists` - プレイリスト一覧・作成
+- `POST /api/media-token` - `<audio>`/`<img>` 用のメディアトークン発行
 
-## 次の開発タスク
-
-現在、バックエンドAPIの実装が完了しています。次のタスク：
-
-- Task 9: アルバムアート配信の実装
-- Task 10: プレイリスト管理APIの実装
-- Task 11-14: Web UIの実装
-- Task 15-17: 最適化とテスト
-
-詳細は`PROGRESS.md`を参照してください。
+Task 1〜17 はすべて実装済みです。詳細は`PROGRESS.md`を参照してください。

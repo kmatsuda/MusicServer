@@ -1,14 +1,5 @@
-mod config;
-mod db;
-mod error;
-mod handlers;
-mod middleware;
-mod models;
-mod services;
-
-use actix_web::{http::StatusCode, web, App, HttpResponse, HttpServer};
-use error::{json_error, AppError};
-use actix_web_httpauth::middleware::HttpAuthentication;
+use actix_web::{App, HttpServer};
+use music_server::{app, config, db, services};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 #[actix_web::main]
@@ -16,7 +7,7 @@ async fn main() -> std::io::Result<()> {
     // Load environment variables from .env file
     dotenvy::dotenv().ok();
 
-    // Initialize logging
+    // Initialize logging (also receives `log` records, e.g. the access log)
     tracing_subscriber::registry()
         .with(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -27,96 +18,52 @@ async fn main() -> std::io::Result<()> {
 
     tracing::info!("Starting Music Server...");
 
-    // Load configuration
     let settings = config::Settings::load().expect("Failed to load configuration");
     tracing::info!("Configuration loaded successfully");
+    if settings.jwt_secret_is_weak() {
+        tracing::warn!(
+            "JWT secret is a sample value or shorter than 32 characters; \
+             set MUSIC_SERVER__JWT__SECRET to a long random string"
+        );
+    }
 
-    // Create database connection pool
     let db_pool = db::create_pool(&settings.database.url, settings.database.max_connections)
         .await
         .expect("Failed to create database pool");
     tracing::info!("Database connection pool created");
 
-    // Run migrations (fail fast: serving on a half-migrated schema is worse than not starting)
+    // Fail fast: serving on a half-migrated schema is worse than not starting
     db::run_migrations(&db_pool)
         .await
         .expect("Failed to run database migrations");
     tracing::info!("Database migrations completed successfully");
 
-    let server_host = settings.server.host.clone();
-    let server_port = settings.server.port;
-    let bind_address = format!("{}:{}", server_host, server_port);
+    let bind_address = format!("{}:{}", settings.server.host, settings.server.port);
 
-    // Start file watcher service in a background task
-    let watcher_pool = db_pool.clone();
-    let watcher_music_folder = settings.library.music_folder.clone();
-    let watcher_cover_folder = settings.library.cover_art_folder.clone();
-    
+    // File watcher runs in the background for the lifetime of the server
+    let watcher = services::FileWatcherService::new(
+        db_pool.clone(),
+        settings.library.music_folder.clone(),
+        settings.library.cover_art_folder.clone(),
+    );
     tokio::spawn(async move {
-        let watcher = services::FileWatcherService::new(
-            watcher_pool,
-            watcher_music_folder,
-            watcher_cover_folder,
-        );
-        
         if let Err(e) = watcher.start().await {
             tracing::error!("File watcher service error: {}", e);
         }
     });
 
-    tracing::info!("Starting HTTP server at {}", bind_address);
+    let state = app::AppState::new(db_pool, settings);
 
-    // Start HTTP server
+    tracing::info!("Starting HTTP server at http://{}", bind_address);
+
     HttpServer::new(move || {
+        let state = state.clone();
         App::new()
-            .app_data(web::Data::new(db_pool.clone()))
-            .app_data(web::Data::new(settings.clone()))
-            // Extractor failures use the same JSON error format as AppError.
-            .app_data(web::QueryConfig::default().error_handler(|err, _| {
-                AppError::BadRequest(format!("Invalid query parameters: {}", err)).into()
-            }))
-            .app_data(web::JsonConfig::default().error_handler(|err, _| {
-                AppError::BadRequest(format!("Invalid request body: {}", err)).into()
-            }))
-            .app_data(web::PathConfig::default().error_handler(|_, _| {
-                AppError::BadRequest("Invalid id in path".to_string()).into()
-            }))
-            .route("/health", web::get().to(health_check))
-            .route("/", web::get().to(index))
-            .service(
-                web::scope("/api")
-                    // Public: register / login
-                    .configure(handlers::configure_auth)
-                    // Everything else under /api requires a valid JWT
-                    .service(
-                        web::scope("")
-                            .wrap(HttpAuthentication::with_fn(middleware::validator))
-                            .configure(handlers::configure_library)
-                            .configure(handlers::configure_artists)
-                            .configure(handlers::configure_albums)
-                            .configure(handlers::configure_tracks)
-                            .configure(handlers::configure_search)
-                            .configure(handlers::configure_stream),
-                    ),
-            )
-            .default_service(web::to(not_found))
+            .wrap(app::security_headers())
+            .wrap(app::request_logger())
+            .configure(move |cfg| app::configure_app(cfg, state))
     })
     .bind(&bind_address)?
     .run()
     .await
-}
-
-async fn health_check() -> HttpResponse {
-    HttpResponse::Ok().json(serde_json::json!({
-        "status": "ok",
-        "service": "music-server"
-    }))
-}
-
-async fn not_found() -> HttpResponse {
-    json_error(StatusCode::NOT_FOUND, "not_found", "Resource not found")
-}
-
-async fn index() -> HttpResponse {
-    HttpResponse::Ok().body("Music Server API - v0.1.0")
 }

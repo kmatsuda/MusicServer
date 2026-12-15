@@ -1645,6 +1645,7 @@ name = "music-server"
 version = "0.1.0"
 dependencies = [
  "actix-files",
+ "actix-http",
  "actix-web",
  "actix-web-httpauth",
  "argon2",
@@ -1657,6 +1658,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sqlx",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",

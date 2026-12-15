@@ -1,6 +1,6 @@
 use crate::error::{AppError, AppResult};
-use crate::services::scanner::{ImportMode, ImportOutcome};
-use crate::services::{LibraryScanner, MetadataExtractor};
+use crate::services::scanner::{is_audio_file, ImportMode, ImportOutcome};
+use crate::services::LibraryScanner;
 use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use sqlx::PgPool;
 use std::collections::HashMap;
@@ -48,8 +48,12 @@ impl FileWatcherService {
         )
         .map_err(|e| AppError::InternalError(format!("Watcher error: {}", e)))?;
 
+        // Watch the canonical path so event paths match what the scanner stores.
+        let root = std::fs::canonicalize(&self.music_folder).map_err(|e| {
+            AppError::InternalError(format!("Cannot open {}: {}", self.music_folder, e))
+        })?;
         watcher
-            .watch(Path::new(&self.music_folder), RecursiveMode::Recursive)
+            .watch(&root, RecursiveMode::Recursive)
             .map_err(|e| AppError::InternalError(format!("Failed to watch directory: {}", e)))?;
 
         tracing::info!("File watcher is now monitoring: {}", self.music_folder);
@@ -80,11 +84,20 @@ impl FileWatcherService {
                         .filter(|(_, last)| now.duration_since(**last) >= DEBOUNCE)
                         .map(|(path, _)| path.clone())
                         .collect();
+                    if ready.is_empty() {
+                        continue;
+                    }
                     for path in ready {
                         pending.remove(&path);
                         if let Err(e) = self.sync_path(&path).await {
                             tracing::error!("Error handling change to {}: {}", path.display(), e);
                         }
+                    }
+                    // Removals and re-tagging can leave albums / artists empty.
+                    if let Err(e) =
+                        LibraryScanner::cleanup_orphans(&self.pool, &self.cover_art_folder).await
+                    {
+                        tracing::error!("Error cleaning up empty albums/artists: {}", e);
                     }
                 }
             }
@@ -108,21 +121,18 @@ impl FileWatcherService {
                     LibraryScanner::scan_directory(&self.pool, path, &self.cover_art_folder)
                         .await?;
                 tracing::info!(
-                    "Scanned directory {}: {} tracks added, {} errors",
+                    "Scanned directory {}: {} tracks added, {} removed, {} errors",
                     path.display(),
                     result.tracks_added,
+                    result.tracks_removed,
                     result.errors
                 );
                 Ok(())
             }
             Ok(_) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                if Self::is_audio_file(path) {
-                    LibraryScanner::remove_track_by_path(
-                        &self.pool,
-                        &path.to_string_lossy(),
-                    )
-                    .await
+                if is_audio_file(path) {
+                    LibraryScanner::remove_track_by_path(&self.pool, &path.to_string_lossy()).await
                 } else {
                     // Could have been a directory: drop anything that lived under it.
                     LibraryScanner::remove_tracks_under_dir(&self.pool, path)
@@ -135,7 +145,7 @@ impl FileWatcherService {
     }
 
     async fn sync_file(&self, path: &Path) -> AppResult<()> {
-        if !Self::is_audio_file(path) {
+        if !is_audio_file(path) {
             return Ok(());
         }
 
@@ -155,12 +165,5 @@ impl FileWatcherService {
         }
 
         Ok(())
-    }
-
-    fn is_audio_file(path: &Path) -> bool {
-        path.extension()
-            .and_then(|s| s.to_str())
-            .map(MetadataExtractor::is_supported_format)
-            .unwrap_or(false)
     }
 }

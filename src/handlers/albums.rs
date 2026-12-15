@@ -1,6 +1,7 @@
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::handlers::pagination::PaginationParams;
-use crate::models::{Album, Track};
+use crate::models::album::{AlbumResponse, ALBUM_SELECT};
+use crate::models::track::{TrackResponse, TRACK_COLUMNS, TRACK_JOINS};
 use actix_web::{web, HttpResponse};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -10,28 +11,30 @@ pub async fn list_albums(
     params: web::Query<PaginationParams>,
 ) -> AppResult<HttpResponse> {
     let (limit, offset) = params.limit_offset()?;
-
-    let albums = sqlx::query_as::<_, Album>(
-        "SELECT * FROM albums ORDER BY title LIMIT $1 OFFSET $2",
-    )
-    .bind(limit)
-    .bind(offset)
-    .fetch_all(pool.get_ref())
-    .await?;
+    let sql = format!("{ALBUM_SELECT} ORDER BY lower(al.title), ar.name, al.id LIMIT $1 OFFSET $2");
+    let albums = sqlx::query_as::<_, AlbumResponse>(&sql)
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(pool.get_ref())
+        .await?;
 
     Ok(HttpResponse::Ok().json(albums))
+}
+
+pub async fn fetch_album(pool: &PgPool, album_id: Uuid) -> AppResult<AlbumResponse> {
+    let sql = format!("{ALBUM_SELECT} WHERE al.id = $1");
+    sqlx::query_as::<_, AlbumResponse>(&sql)
+        .bind(album_id)
+        .fetch_optional(pool)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Album not found".to_string()))
 }
 
 pub async fn get_album(
     pool: web::Data<PgPool>,
     album_id: web::Path<Uuid>,
 ) -> AppResult<HttpResponse> {
-    let album = sqlx::query_as::<_, Album>("SELECT * FROM albums WHERE id = $1")
-        .bind(album_id.into_inner())
-        .fetch_optional(pool.get_ref())
-        .await?
-        .ok_or_else(|| crate::error::AppError::NotFound("Album not found".to_string()))?;
-
+    let album = fetch_album(&pool, album_id.into_inner()).await?;
     Ok(HttpResponse::Ok().json(album))
 }
 
@@ -39,12 +42,17 @@ pub async fn get_album_tracks(
     pool: web::Data<PgPool>,
     album_id: web::Path<Uuid>,
 ) -> AppResult<HttpResponse> {
-    let tracks = sqlx::query_as::<_, Track>(
-        "SELECT * FROM tracks WHERE album_id = $1 ORDER BY track_number, title",
-    )
-    .bind(album_id.into_inner())
-    .fetch_all(pool.get_ref())
-    .await?;
+    let album_id = album_id.into_inner();
+    fetch_album(&pool, album_id).await?;
+
+    let sql = format!(
+        "SELECT {TRACK_COLUMNS} FROM tracks t {TRACK_JOINS} \
+         WHERE t.album_id = $1 ORDER BY t.track_number NULLS LAST, lower(t.title), t.id"
+    );
+    let tracks = sqlx::query_as::<_, TrackResponse>(&sql)
+        .bind(album_id)
+        .fetch_all(pool.get_ref())
+        .await?;
 
     Ok(HttpResponse::Ok().json(tracks))
 }

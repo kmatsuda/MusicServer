@@ -10,12 +10,27 @@ use jsonwebtoken::{decode, encode, DecodingKey, EncodingKey, Header, Validation}
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 
-#[derive(Debug, Serialize, Deserialize)]
+/// Token scope for the regular API (sent as `Authorization: Bearer`).
+pub const SCOPE_ACCESS: &str = "access";
+/// Read-only token for `<audio>` / `<img>` URLs (`?token=`): only accepted by
+/// the stream and cover endpoints, never by the rest of the API.
+pub const SCOPE_MEDIA: &str = "media";
+/// Media tokens live at most this long (and never past the access token).
+pub const MEDIA_TOKEN_TTL_HOURS: i64 = 12;
+
+fn default_scope() -> String {
+    SCOPE_ACCESS.to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Claims {
-    pub sub: String,       // Subject (user id)
+    pub sub: String, // Subject (user id)
     pub username: String,
-    pub exp: i64,          // Expiration time
-    pub iat: i64,          // Issued at
+    pub exp: i64, // Expiration time
+    pub iat: i64, // Issued at
+    /// Tokens issued before scopes existed carry none and count as access tokens.
+    #[serde(default = "default_scope")]
+    pub scope: String,
 }
 
 pub struct AuthService;
@@ -60,7 +75,7 @@ impl AuthService {
     pub fn hash_password(password: &str) -> AppResult<String> {
         let salt = SaltString::generate(&mut OsRng);
         let argon2 = Argon2::default();
-        
+
         argon2
             .hash_password(password.as_bytes(), &salt)
             .map(|hash| hash.to_string())
@@ -70,7 +85,7 @@ impl AuthService {
     pub fn verify_password(password: &str, hash: &str) -> AppResult<bool> {
         let parsed_hash = PasswordHash::new(hash)
             .map_err(|e| AppError::InternalError(format!("Invalid password hash: {}", e)))?;
-        
+
         Ok(Argon2::default()
             .verify_password(password.as_bytes(), &parsed_hash)
             .is_ok())
@@ -85,18 +100,43 @@ impl AuthService {
             username: user.username.clone(),
             exp: expiration.timestamp(),
             iat: now.timestamp(),
+            scope: SCOPE_ACCESS.to_string(),
         };
 
+        Self::encode_claims(&claims, settings)
+    }
+
+    /// Claims for a media-scoped token for the holder of `access` (an access token's claims).
+    pub fn media_claims(access: &Claims) -> Claims {
+        let now = Utc::now();
+        let exp = (now + Duration::hours(MEDIA_TOKEN_TTL_HOURS))
+            .timestamp()
+            .min(access.exp);
+        Claims {
+            sub: access.sub.clone(),
+            username: access.username.clone(),
+            exp,
+            iat: now.timestamp(),
+            scope: SCOPE_MEDIA.to_string(),
+        }
+    }
+
+    pub fn encode_claims(claims: &Claims, settings: &Settings) -> AppResult<String> {
         encode(
             &Header::default(),
-            &claims,
+            claims,
             &EncodingKey::from_secret(settings.jwt.secret.as_bytes()),
         )
         .map_err(|e| AppError::InternalError(format!("Token generation failed: {}", e)))
     }
 
-    pub fn verify_token(token: &str, settings: &Settings) -> AppResult<Claims> {
-        decode::<Claims>(
+    /// Verify signature and expiry, and that the token has `expected_scope`.
+    pub fn verify_token(
+        token: &str,
+        settings: &Settings,
+        expected_scope: &str,
+    ) -> AppResult<Claims> {
+        let claims = decode::<Claims>(
             token,
             &DecodingKey::from_secret(settings.jwt.secret.as_bytes()),
             &Validation::default(),
@@ -105,7 +145,19 @@ impl AuthService {
         .map_err(|e| {
             tracing::debug!("Token rejected: {}", e);
             AppError::Unauthorized("Invalid or expired token".to_string())
-        })
+        })?;
+
+        if claims.scope != expected_scope {
+            tracing::debug!(
+                "Token rejected: scope {} != {}",
+                claims.scope,
+                expected_scope
+            );
+            return Err(AppError::Unauthorized(
+                "Invalid or expired token".to_string(),
+            ));
+        }
+        Ok(claims)
     }
 
     pub async fn register(

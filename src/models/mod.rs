@@ -1,9 +1,9 @@
-pub mod user;
-pub mod artist;
 pub mod album;
-pub mod track;
+pub mod artist;
 pub mod playlist;
+pub mod track;
+pub mod user;
 
-pub use artist::Artist;
-pub use album::Album;
-pub use track::Track;
+pub use album::{Album, AlbumResponse};
+pub use artist::{Artist, ArtistResponse};
+pub use track::TrackResponse;
