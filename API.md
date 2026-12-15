@@ -13,6 +13,9 @@ http://127.0.0.1:8080/api
   (1-200, default `50`). Out-of-range values return `400`.
 - **Errors:** error responses have the form
   `{"error": "bad_request", "message": "limit must be between 1 and 200"}`.
+  `error` is one of `bad_request` (400), `unauthorized` (401), `not_found` (404)
+  or `internal_error` (500). For 500 the message is always `"Internal server error"`;
+  details are written to the server log only.
 
 ## Authentication
 

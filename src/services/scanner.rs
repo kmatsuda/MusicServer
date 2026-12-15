@@ -74,14 +74,16 @@ impl LibraryScanner {
     /// Blocking: recursively list supported audio files under `dir_path`.
     fn collect_audio_files(dir_path: &Path) -> AppResult<Vec<PathBuf>> {
         if !dir_path.exists() {
-            return Err(AppError::BadRequest(format!(
+            // Server misconfiguration, not a client error: InternalError keeps the
+            // path out of the HTTP response (it is logged instead).
+            return Err(AppError::InternalError(format!(
                 "Directory does not exist: {}",
                 dir_path.display()
             )));
         }
 
         if !dir_path.is_dir() {
-            return Err(AppError::BadRequest(format!(
+            return Err(AppError::InternalError(format!(
                 "Path is not a directory: {}",
                 dir_path.display()
             )));

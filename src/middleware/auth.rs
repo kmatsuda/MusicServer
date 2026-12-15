@@ -6,11 +6,19 @@ use actix_web_httpauth::extractors::bearer::BearerAuth;
 use uuid::Uuid;
 
 /// Bearer トークン（JWT）を検証し、成功時は Claims とユーザー ID をリクエスト拡張に格納する。
-/// `HttpAuthentication::bearer(validator)` として保護対象のスコープに適用する。
+/// `HttpAuthentication::with_fn(validator)` として保護対象のスコープに適用する。
+/// ヘッダーが無い・形式不正の場合も `None` で受け取り、他のエラーと同じ JSON 形式で 401 を返す。
 pub async fn validator(
     req: ServiceRequest,
-    credentials: BearerAuth,
+    credentials: Option<BearerAuth>,
 ) -> Result<ServiceRequest, (Error, ServiceRequest)> {
+    let Some(credentials) = credentials else {
+        return Err((
+            AppError::Unauthorized("Missing or malformed bearer token".to_string()).into(),
+            req,
+        ));
+    };
+
     let settings = match req.app_data::<web::Data<Settings>>() {
         Some(s) => s.clone(),
         None => {

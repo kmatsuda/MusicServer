@@ -103,7 +103,10 @@ impl AuthService {
             &Validation::default(),
         )
         .map(|data| data.claims)
-        .map_err(|e| AppError::Unauthorized(format!("Invalid token: {}", e)))
+        .map_err(|e| {
+            tracing::debug!("Token rejected: {}", e);
+            AppError::Unauthorized("Invalid or expired token".to_string())
+        })
     }
 
     pub async fn register(

@@ -6,7 +6,8 @@ mod middleware;
 mod models;
 mod services;
 
-use actix_web::{web, App, HttpResponse, HttpServer};
+use actix_web::{http::StatusCode, web, App, HttpResponse, HttpServer};
+use error::{json_error, AppError};
 use actix_web_httpauth::middleware::HttpAuthentication;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
@@ -70,6 +71,16 @@ async fn main() -> std::io::Result<()> {
         App::new()
             .app_data(web::Data::new(db_pool.clone()))
             .app_data(web::Data::new(settings.clone()))
+            // Extractor failures use the same JSON error format as AppError.
+            .app_data(web::QueryConfig::default().error_handler(|err, _| {
+                AppError::BadRequest(format!("Invalid query parameters: {}", err)).into()
+            }))
+            .app_data(web::JsonConfig::default().error_handler(|err, _| {
+                AppError::BadRequest(format!("Invalid request body: {}", err)).into()
+            }))
+            .app_data(web::PathConfig::default().error_handler(|_, _| {
+                AppError::BadRequest("Invalid id in path".to_string()).into()
+            }))
             .route("/health", web::get().to(health_check))
             .route("/", web::get().to(index))
             .service(
@@ -79,7 +90,7 @@ async fn main() -> std::io::Result<()> {
                     // Everything else under /api requires a valid JWT
                     .service(
                         web::scope("")
-                            .wrap(HttpAuthentication::bearer(middleware::validator))
+                            .wrap(HttpAuthentication::with_fn(middleware::validator))
                             .configure(handlers::configure_library)
                             .configure(handlers::configure_artists)
                             .configure(handlers::configure_albums)
@@ -88,6 +99,7 @@ async fn main() -> std::io::Result<()> {
                             .configure(handlers::configure_stream),
                     ),
             )
+            .default_service(web::to(not_found))
     })
     .bind(&bind_address)?
     .run()
@@ -99,6 +111,10 @@ async fn health_check() -> HttpResponse {
         "status": "ok",
         "service": "music-server"
     }))
+}
+
+async fn not_found() -> HttpResponse {
+    json_error(StatusCode::NOT_FOUND, "not_found", "Resource not found")
 }
 
 async fn index() -> HttpResponse {

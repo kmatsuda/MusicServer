@@ -22,10 +22,10 @@ pub async fn stream_track(
     let file_path = PathBuf::from(&track.file_path);
     match NamedFile::open_async(&file_path).await {
         Ok(named_file) => Ok(named_file),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(AppError::NotFound(format!(
-            "Audio file not found: {}",
-            track.file_path
-        ))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            tracing::warn!("Audio file missing for track {}: {}", track.id, track.file_path);
+            Err(AppError::NotFound("Audio file not found".to_string()))
+        }
         Err(e) => Err(e.into()),
     }
 }
