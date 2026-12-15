@@ -11,12 +11,3 @@ pub struct Track {
     pub file_path: String,
     pub file_format: String,
 }
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TrackWithDetails {
-    #[serde(flatten)]
-    pub track: Track,
-    pub album_title: String,
-    pub artist_name: String,
-    pub album_art_path: Option<String>,
-}

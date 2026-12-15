@@ -9,10 +9,3 @@ pub struct Album {
     pub year: Option<i32>,
     pub album_art_path: Option<String>,
 }
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AlbumWithArtist {
-    #[serde(flatten)]
-    pub album: Album,
-    pub artist_name: String,
-}

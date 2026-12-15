@@ -4,14 +4,12 @@ Navidrome風のセルフホスト型ミュージックストリーミングサ�
 
 ## 機能
 
-- 🎵 複数の音楽フォーマットに対応（MP3, FLAC, AAC, OGG, M4A）
-- 🔍 高速な全文検索
-- 📱 レスポンシブなWebプレーヤー
-- 🎨 アルバムアート表示
-- 📝 プレイリスト管理
-- 🔐 JWT認証によるセキュアなアクセス
-- 📂 リアルタイムファイルシステム監視
-- ⚡ 高速なストリーミング（Range Request対応）
+- 🎵 複数の音楽フォーマットに対応（MP3, FLAC, AAC, OGG, M4A, OPUS, WAV）
+- 🔍 アーティスト・アルバム・トラック横断の部分一致検索
+- 🔐 JWT認証によるアクセス制御（登録・ログイン以外の全 API で必須）
+- 📂 リアルタイムファイルシステム監視（デバウンス付き）
+- ⚡ ストリーミング（Range Request対応）
+- ⏳ 予定: Webプレーヤー、アルバムアート表示、プレイリスト管理
 
 ## 技術スタック
 
@@ -23,8 +21,6 @@ Navidrome風のセルフホスト型ミュージックストリーミングサ�
 - **ファイルシステム監視**: notify
 
 ## セットアップ
-
-✅ **プロジェクトのビルドが完了しました！**
 
 詳細なセットアップ手順は以下を参照してください：
 - **[QUICK_START.md](QUICK_START.md)** - すぐに始めるためのガイド（推奨）
@@ -38,8 +34,9 @@ createdb musicdb
 psql -d postgres -c "CREATE USER musicuser WITH PASSWORD 'musicpass';"
 ```
 
-2. サーバーの起動:
+2. ビルドと起動（DB マイグレーションは起動時に自動適用されます）:
 ```bash
+./build.sh
 ./target/release/music-server
 ```
 
@@ -58,9 +55,11 @@ API仕様の詳細は [API.md](API.md) を参照してください。
 
 ### 主要なエンドポイント
 
+`/api/auth/*` 以外はすべて `Authorization: Bearer <token>` が必要です。
+
 - `POST /api/auth/register` - ユーザー登録
 - `POST /api/auth/login` - ログイン
-- `POST /api/library/scan` - ライブラリスキャン（要認証）
+- `POST /api/library/scan` - ライブラリスキャン
 - `GET /api/artists` - アーティスト一覧
 - `GET /api/albums` - アルバム一覧
 - `GET /api/tracks` - トラック一覧
@@ -71,13 +70,13 @@ API仕様の詳細は [API.md](API.md) を参照してください。
 
 ### バックエンド（完了）
 - ✅ ユーザー認証システム（JWT + Argon2）
-- ✅ 音楽メタデータ抽出（MP3, FLAC, AAC, OGG, M4A対応）
+- ✅ 音楽メタデータ抽出（MP3, FLAC, AAC, OGG, M4A, OPUS, WAV対応）
 - ✅ ライブラリスキャナー（再帰的スキャン）
 - ✅ リアルタイムファイルシステム監視
 - ✅ RESTful API（アーティスト、アルバム、トラック）
 - ✅ 全文検索機能
 - ✅ HTTP Range Request対応ストリーミング
-- ✅ PostgreSQLデータベース統合
+- ✅ PostgreSQLデータベース統合（sqlx マイグレーション）
 - ✅ 構造化ロギング
 
 ### 未実装（今後の開発予定）
@@ -96,12 +95,13 @@ API仕様の詳細は [API.md](API.md) を参照してください。
 src/
 ├── main.rs              # アプリケーションエントリーポイント
 ├── config/              # 設定管理
-├── db/                  # データベース接続
+├── db/                  # データベース接続・マイグレーション実行
 ├── error.rs             # エラー処理
 ├── models/              # データモデル（User, Artist, Album, Track, Playlist）
 ├── handlers/            # HTTPハンドラー（ルーティング）
 │   ├── auth.rs         # 認証エンドポイント
 │   ├── library.rs      # ライブラリ管理
+│   ├── pagination.rs   # 共通ページネーション
 │   ├── artists.rs      # アーティストAPI
 │   ├── albums.rs       # アルバムAPI
 │   ├── tracks.rs       # トラックAPI

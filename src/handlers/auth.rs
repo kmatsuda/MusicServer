@@ -1,6 +1,6 @@
 use crate::config::Settings;
 use crate::error::AppResult;
-use crate::models::user::{AuthResponse, CreateUserRequest, LoginRequest};
+use crate::models::user::{CreateUserRequest, LoginRequest};
 use crate::services::AuthService;
 use actix_web::{web, HttpResponse};
 use sqlx::PgPool;

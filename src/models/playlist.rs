@@ -1,3 +1,7 @@
+// Playlist API is not implemented yet (PROGRESS.md Task 10); these types
+// match the playlists / playlist_tracks tables and are kept for that work.
+#![allow(dead_code)]
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;

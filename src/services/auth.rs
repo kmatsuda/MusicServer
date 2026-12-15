@@ -9,7 +9,6 @@ use chrono::{Duration, Utc};
 use jsonwebtoken::{decode, encode, DecodingKey, EncodingKey, Header, Validation};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
-use uuid::Uuid;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Claims {
@@ -175,14 +174,6 @@ impl AuthService {
             token,
             user: user.into(),
         })
-    }
-
-    pub async fn get_user_by_id(pool: &PgPool, user_id: Uuid) -> AppResult<User> {
-        sqlx::query_as::<_, User>("SELECT * FROM users WHERE id = $1")
-            .bind(user_id)
-            .fetch_optional(pool)
-            .await?
-            .ok_or_else(|| AppError::NotFound("User not found".to_string()))
     }
 }
 

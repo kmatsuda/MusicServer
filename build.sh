@@ -1,9 +1,15 @@
 #!/bin/bash
-# Ensure rustup's rust is used instead of Homebrew's
+# Release build using rustup's toolchain (not Homebrew's rustc).
+# Pass --clean to wipe target/ first (only needed when switching toolchains).
+set -euo pipefail
+
 export PATH="$HOME/.cargo/bin:$PATH"
 
 echo "Using Rust from: $(which rustc)"
 echo "Rust version: $(rustc --version)"
 
-cargo clean
+if [[ "${1:-}" == "--clean" ]]; then
+    cargo clean
+fi
+
 cargo build --release

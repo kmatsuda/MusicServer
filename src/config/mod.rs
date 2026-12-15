@@ -48,8 +48,4 @@ impl Settings {
             .build()?
             .try_deserialize()
     }
-
-    pub fn database_url(&self) -> &str {
-        &self.database.url
-    }
 }

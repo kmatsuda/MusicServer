@@ -1,7 +1,7 @@
 use crate::error::{AppError, AppResult};
 use crate::models::Track;
 use actix_files::NamedFile;
-use actix_web::{web, HttpRequest, HttpResponse};
+use actix_web::web;
 use sqlx::PgPool;
 use std::path::PathBuf;
 use uuid::Uuid;
@@ -9,7 +9,6 @@ use uuid::Uuid;
 pub async fn stream_track(
     pool: web::Data<PgPool>,
     track_id: web::Path<Uuid>,
-    req: HttpRequest,
 ) -> AppResult<NamedFile> {
     // Get track from database
     let track = sqlx::query_as::<_, Track>("SELECT * FROM tracks WHERE id = $1")

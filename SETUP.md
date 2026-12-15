@@ -2,9 +2,9 @@
 
 ## 必要なもの
 
-- Rust 1.50+ (推奨: 1.70+)
+- Rust stable（1.80+ 推奨）
 - PostgreSQL 12+
-- 音楽ファイル（MP3, FLAC, AAC, OGG, M4A形式）
+- 音楽ファイル（MP3, FLAC, AAC, OGG, M4A, OPUS, WAV形式）
 
 ## セットアップ手順
 
@@ -82,6 +82,8 @@ cargo build --release
 cargo run --release
 ```
 
+データベースのテーブルは起動時に `migrations/` から自動作成・更新されます（適用済みのものは `_sqlx_migrations` テーブルで管理）。マイグレーションに失敗した場合、サーバーは起動しません。
+
 サーバーが起動すると、以下のようなログが表示されます：
 ```
 INFO  music_server: Starting Music Server...
@@ -103,13 +105,17 @@ curl -X POST http://localhost:8080/api/auth/register \
   -d '{"username": "admin", "password": "admin123"}'
 ```
 
-レスポンスからJWTトークンを保存してください。
+レスポンスからJWTトークンを保存してください。ユーザー名は 3〜32 文字（英数字と `_` `-` `.`）、パスワードは 8〜128 文字です。
+
+```bash
+export TOKEN="<レスポンスの token>"
+```
 
 ### 2. ライブラリのスキャン
 
 ```bash
 curl -X POST http://localhost:8080/api/library/scan \
-  -H "Authorization: Bearer YOUR_JWT_TOKEN"
+  -H "Authorization: Bearer $TOKEN"
 ```
 
 これにより、設定した音楽フォルダが再帰的にスキャンされ、メタデータがデータベースに保存されます。
@@ -117,24 +123,24 @@ curl -X POST http://localhost:8080/api/library/scan \
 ### 3. 音楽の閲覧
 
 ```bash
-# アーティスト一覧
-curl http://localhost:8080/api/artists
+# アーティスト一覧（page は 1 以上、limit は 1〜200）
+curl -H "Authorization: Bearer $TOKEN" "http://localhost:8080/api/artists?page=1&limit=50"
 
 # アルバム一覧
-curl http://localhost:8080/api/albums
+curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/albums
 
 # トラック一覧
-curl http://localhost:8080/api/tracks
+curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/tracks
 
 # 検索
-curl "http://localhost:8080/api/search?q=beatles"
+curl -H "Authorization: Bearer $TOKEN" "http://localhost:8080/api/search?q=beatles"
 ```
 
 ### 4. 音楽の再生
 
-ブラウザで以下のURLにアクセス：
-```
-http://localhost:8080/api/stream/{track_id}
+ストリーミングも認証が必要です。現状はブラウザの URL 直打ちや `<audio src>` では Authorization ヘッダーを付けられないため、curl などで確認してください：
+```bash
+curl -H "Authorization: Bearer $TOKEN" -o track.mp3 http://localhost:8080/api/stream/{track_id}
 ```
 
 ## トラブルシューティング
@@ -154,7 +160,7 @@ http://localhost:8080/api/stream/{track_id}
 ### 音楽ファイルがスキャンされない
 
 - 音楽フォルダのパスが正しいか確認
-- 対応フォーマット（MP3, FLAC, AAC, OGG, M4A）か確認
+- 対応フォーマット（MP3, FLAC, AAC, OGG, M4A, OPUS, WAV）か確認
 - ファイルのパーミッションを確認
 - ログを確認: `RUST_LOG=debug cargo run`
 

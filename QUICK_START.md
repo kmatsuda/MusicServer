@@ -1,10 +1,6 @@
 # Music Server クイックスタートガイド
 
-## ✅ ビルド完了
-
-プロジェクトのビルドが成功しました！
-
-## 次のステップ
+## 手順
 
 ### 1. PostgreSQLのセットアップ
 
@@ -32,16 +28,13 @@ cat .env
 
 特に以下の項目を確認：
 - `MUSIC_SERVER__DATABASE__URL` - PostgreSQL接続URL
-- `MUSIC_SERVER__LIBRARY__MUSIC_FOLDER` - 音楽フォルダのパス（現在は`./test_music`）
+- `MUSIC_SERVER__LIBRARY__MUSIC_FOLDER` - 音楽フォルダのパス
 - `MUSIC_SERVER__JWT__SECRET` - 本番環境では必ず変更してください
 
 ### 3. サーバーの起動
 
 ```bash
-# リリースビルドを実行
-./target/release/music-server
-
-# または build.sh を使用
+# ビルドして起動（DB マイグレーションは起動時に自動適用）
 ./build.sh && ./target/release/music-server
 ```
 
@@ -50,6 +43,7 @@ cat .env
 INFO  music_server: Starting Music Server...
 INFO  music_server: Configuration loaded successfully
 INFO  music_server: Database connection pool created
+INFO  music_server: Database migrations completed successfully
 INFO  music_server: Starting HTTP server at 127.0.0.1:8080
 ```
 
@@ -74,24 +68,24 @@ curl -X POST http://localhost:8080/api/library/scan \
   -H "Authorization: Bearer $TOKEN"
 
 # アーティスト一覧を取得
-curl http://localhost:8080/api/artists
+curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/artists
 
 # アルバム一覧を取得
-curl http://localhost:8080/api/albums
+curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/albums
 
 # トラック検索
-curl "http://localhost:8080/api/search?q=test"
+curl -H "Authorization: Bearer $TOKEN" "http://localhost:8080/api/search?q=test"
 ```
 
 ### 5. 音楽ファイルの追加
 
-テスト用の音楽フォルダに音楽ファイルを追加：
+設定した音楽フォルダに音楽ファイルを追加：
 
 ```bash
 # 音楽ファイルをコピー（例）
-cp /path/to/your/music/*.mp3 ./test_music/
+cp /path/to/your/music/*.mp3 /path/to/music_folder/
 
-# サーバーが自動的に検知してスキャンします
+# サーバーが自動的に検知して取り込みます（コピー完了から約 2 秒後）
 # または手動でスキャンAPIを呼び出します
 ```
 
@@ -129,10 +123,10 @@ export RUST_LOG=debug
 
 詳細なAPIドキュメントは`API.md`を参照してください。
 
-主要なエンドポイント：
+主要なエンドポイント（`/api/auth/*` 以外は `Authorization: Bearer <token>` が必要）：
 - `POST /api/auth/register` - ユーザー登録
 - `POST /api/auth/login` - ログイン  
-- `POST /api/library/scan` - ライブラリスキャン（要認証）
+- `POST /api/library/scan` - ライブラリスキャン
 - `GET /api/artists` - アーティスト一覧
 - `GET /api/albums` - アルバム一覧
 - `GET /api/tracks` - トラック一覧

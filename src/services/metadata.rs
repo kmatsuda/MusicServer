@@ -64,7 +64,7 @@ impl MetadataExtractor {
             metadata.title = tag.title().map(|s| s.to_string());
             metadata.artist = tag.artist().map(|s| s.to_string());
             metadata.album = tag.album().map(|s| s.to_string());
-            metadata.track_number = tag.track().map(|n| n as u32);
+            metadata.track_number = tag.track();
             metadata.year = tag.year().map(|y| y as i32);
         }
 
@@ -106,14 +106,11 @@ impl MetadataExtractor {
         }
     }
 
-    pub fn is_supported_format(format: &str) -> bool {
-        matches!(
-            format.to_lowercase().as_str(),
-            "mp3" | "flac" | "aac" | "ogg" | "m4a" | "opus" | "wav"
-        )
-    }
+    /// File extensions (lowercase) the scanner imports.
+    pub const SUPPORTED_EXTENSIONS: &'static [&'static str] =
+        &["mp3", "flac", "aac", "ogg", "m4a", "opus", "wav"];
 
-    pub fn get_supported_extensions() -> Vec<&'static str> {
-        vec!["mp3", "flac", "aac", "ogg", "m4a", "opus", "wav"]
+    pub fn is_supported_format(format: &str) -> bool {
+        Self::SUPPORTED_EXTENSIONS.contains(&format.to_lowercase().as_str())
     }
 }
