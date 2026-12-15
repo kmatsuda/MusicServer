@@ -20,6 +20,7 @@ createdb musicdb
 createuser musicuser
 psql -d musicdb -c "ALTER USER musicuser WITH PASSWORD 'musicpass';"
 psql -d musicdb -c "GRANT ALL PRIVILEGES ON DATABASE musicdb TO musicuser;"
+psql -d musicdb -c "GRANT ALL ON SCHEMA public TO musicuser;"
 ```
 
 #### Linuxの場合:
@@ -32,7 +33,12 @@ sudo -u postgres createdb musicdb
 sudo -u postgres createuser musicuser
 sudo -u postgres psql -d musicdb -c "ALTER USER musicuser WITH PASSWORD 'musicpass';"
 sudo -u postgres psql -d musicdb -c "GRANT ALL PRIVILEGES ON DATABASE musicdb TO musicuser;"
+sudo -u postgres psql -d musicdb -c "GRANT ALL ON SCHEMA public TO musicuser;"
 ```
+
+> **PostgreSQL 15 以降の注意:** `public` スキーマへの CREATE 権限は既定で一般ユーザーに付与されません。
+> 上記の `GRANT ALL ON SCHEMA public TO musicuser;` を実行しないと、起動時のマイグレーションが
+> `permission denied for schema public` で失敗し、サーバーは起動しません。
 
 ### 2. プロジェクトのセットアップ
 
@@ -148,6 +154,7 @@ curl -H "Authorization: Bearer $TOKEN" -o track.mp3 http://localhost:8080/api/st
 ### データベース接続エラー
 
 - PostgreSQLが起動しているか確認: `pg_isready`
+- 起動時に `permission denied for schema public` が出る場合: `psql -d musicdb -c "GRANT ALL ON SCHEMA public TO musicuser;"` を実行（PostgreSQL 15 以降）
 - 接続URL（ユーザー名、パスワード、データベース名）が正しいか確認
 - PostgreSQLのログを確認: `/usr/local/var/log/postgresql@14.log` (macOS Homebrew)
 

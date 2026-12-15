@@ -32,6 +32,8 @@ Navidrome風のセルフホスト型ミュージックストリーミングサ�
 ```bash
 createdb musicdb
 psql -d postgres -c "CREATE USER musicuser WITH PASSWORD 'musicpass';"
+psql -d musicdb -c "GRANT ALL PRIVILEGES ON DATABASE musicdb TO musicuser;"
+psql -d musicdb -c "GRANT ALL ON SCHEMA public TO musicuser;"  # PostgreSQL 15+ で必須
 ```
 
 2. ビルドと起動（DB マイグレーションは起動時に自動適用されます）:
