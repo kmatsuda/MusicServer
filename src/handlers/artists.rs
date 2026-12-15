@@ -1,36 +1,20 @@
 use crate::error::AppResult;
+use crate::handlers::pagination::PaginationParams;
 use crate::models::{Album, Artist};
 use actix_web::{web, HttpResponse};
-use serde::Deserialize;
 use sqlx::PgPool;
 use uuid::Uuid;
-
-#[derive(Deserialize)]
-pub struct PaginationParams {
-    #[serde(default = "default_page")]
-    page: i64,
-    #[serde(default = "default_limit")]
-    limit: i64,
-}
-
-fn default_page() -> i64 {
-    1
-}
-
-fn default_limit() -> i64 {
-    50
-}
 
 pub async fn list_artists(
     pool: web::Data<PgPool>,
     params: web::Query<PaginationParams>,
 ) -> AppResult<HttpResponse> {
-    let offset = (params.page - 1) * params.limit;
+    let (limit, offset) = params.limit_offset()?;
 
     let artists = sqlx::query_as::<_, Artist>(
         "SELECT * FROM artists ORDER BY name LIMIT $1 OFFSET $2",
     )
-    .bind(params.limit)
+    .bind(limit)
     .bind(offset)
     .fetch_all(pool.get_ref())
     .await?;

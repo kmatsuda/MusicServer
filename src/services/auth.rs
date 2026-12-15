@@ -21,6 +21,42 @@ pub struct Claims {
 
 pub struct AuthService;
 
+pub const USERNAME_MIN_LEN: usize = 3;
+pub const USERNAME_MAX_LEN: usize = 32;
+pub const PASSWORD_MIN_LEN: usize = 8;
+/// Upper bound keeps Argon2 hashing cost bounded for hostile inputs.
+pub const PASSWORD_MAX_LEN: usize = 128;
+
+fn validate_username(username: &str) -> AppResult<()> {
+    let len = username.chars().count();
+    if !(USERNAME_MIN_LEN..=USERNAME_MAX_LEN).contains(&len) {
+        return Err(AppError::BadRequest(format!(
+            "username must be {}-{} characters",
+            USERNAME_MIN_LEN, USERNAME_MAX_LEN
+        )));
+    }
+    if !username
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    {
+        return Err(AppError::BadRequest(
+            "username may contain only letters, digits, '_', '-' and '.'".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_password(password: &str) -> AppResult<()> {
+    let len = password.chars().count();
+    if !(PASSWORD_MIN_LEN..=PASSWORD_MAX_LEN).contains(&len) {
+        return Err(AppError::BadRequest(format!(
+            "password must be {}-{} characters",
+            PASSWORD_MIN_LEN, PASSWORD_MAX_LEN
+        )));
+    }
+    Ok(())
+}
+
 impl AuthService {
     pub fn hash_password(password: &str) -> AppResult<String> {
         let salt = SaltString::generate(&mut OsRng);
@@ -75,27 +111,26 @@ impl AuthService {
         settings: &Settings,
         req: CreateUserRequest,
     ) -> AppResult<AuthResponse> {
-        // Check if username already exists
-        let existing = sqlx::query_as::<_, User>("SELECT * FROM users WHERE username = $1")
-            .bind(&req.username)
-            .fetch_optional(pool)
-            .await?;
+        validate_username(&req.username)?;
+        validate_password(&req.password)?;
 
-        if existing.is_some() {
-            return Err(AppError::BadRequest("Username already exists".to_string()));
-        }
-
-        // Hash password
         let password_hash = Self::hash_password(&req.password)?;
 
-        // Create user
+        // Rely on the UNIQUE constraint rather than check-then-insert, so two
+        // concurrent registrations for the same name cannot both pass.
         let user = sqlx::query_as::<_, User>(
             "INSERT INTO users (username, password_hash) VALUES ($1, $2) RETURNING *",
         )
         .bind(&req.username)
         .bind(&password_hash)
         .fetch_one(pool)
-        .await?;
+        .await
+        .map_err(|e| match &e {
+            sqlx::Error::Database(db) if db.is_unique_violation() => {
+                AppError::BadRequest("Username already exists".to_string())
+            }
+            _ => AppError::from(e),
+        })?;
 
         // Generate token
         let token = Self::generate_token(&user, settings)?;
@@ -111,6 +146,13 @@ impl AuthService {
         settings: &Settings,
         req: LoginRequest,
     ) -> AppResult<AuthResponse> {
+        // Reject oversized input before touching the DB or running Argon2.
+        if req.username.chars().count() > USERNAME_MAX_LEN
+            || req.password.chars().count() > PASSWORD_MAX_LEN
+        {
+            return Err(AppError::Unauthorized("Invalid credentials".to_string()));
+        }
+
         // Find user
         let user = sqlx::query_as::<_, User>("SELECT * FROM users WHERE username = $1")
             .bind(&req.username)
@@ -138,5 +180,30 @@ impl AuthService {
             .fetch_optional(pool)
             .await?
             .ok_or_else(|| AppError::NotFound("User not found".to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn username_rules() {
+        assert!(validate_username("admin").is_ok());
+        assert!(validate_username("user_1.a-b").is_ok());
+        assert!(validate_username("ab").is_err());
+        assert!(validate_username(&"a".repeat(33)).is_err());
+        assert!(validate_username("has space").is_err());
+        assert!(validate_username("日本語ユーザー").is_err());
+        assert!(validate_username("").is_err());
+    }
+
+    #[test]
+    fn password_rules() {
+        assert!(validate_password("admin123").is_ok());
+        assert!(validate_password("short").is_err());
+        assert!(validate_password("").is_err());
+        assert!(validate_password(&"x".repeat(128)).is_ok());
+        assert!(validate_password(&"x".repeat(129)).is_err());
     }
 }

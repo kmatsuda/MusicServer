@@ -2,6 +2,7 @@ pub mod albums;
 pub mod artists;
 pub mod auth;
 pub mod library;
+pub mod pagination;
 pub mod search;
 pub mod stream;
 pub mod tracks;

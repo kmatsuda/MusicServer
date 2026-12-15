@@ -5,6 +5,15 @@
 http://127.0.0.1:8080/api
 ```
 
+## Conventions
+
+- **Authentication:** every endpoint except `/api/auth/register` and `/api/auth/login`
+  requires `Authorization: Bearer <token>`. Missing or invalid tokens return `401`.
+- **Pagination:** list endpoints accept `page` (>= 1, default `1`) and `limit`
+  (1-200, default `50`). Out-of-range values return `400`.
+- **Errors:** error responses have the form
+  `{"error": "bad_request", "message": "limit must be between 1 and 200"}`.
+
 ## Authentication
 
 ### Register a new user
@@ -18,7 +27,12 @@ Content-Type: application/json
 }
 ```
 
-**Response:**
+**Validation** (violations return `400`):
+- `username`: 3-32 characters; ASCII letters, digits, `_`, `-`, `.`
+- `password`: 8-128 characters
+- An existing username returns `400` with `"Username already exists"`.
+
+**Response** (`201 Created`):
 ```json
 {
   "token": "eyJ0eXAiOiJKV1QiLCJhbGc...",
